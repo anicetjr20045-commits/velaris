@@ -32,7 +32,7 @@ import { generateSalesReply, cataloguePrices, type SalesBrainOutcome } from '../
 import { renderOutputItem, type RenderContext, type RenderedMessage } from './render.js';
 
 import type { AudioTranscriber } from '../services/transcribe.js';
-import { startBackgroundProduction, parseLyricsHeader } from '../services/music.js';
+import { startBackgroundProduction, parseLyricsHeader, extractVoiceAndStyleWithLlm } from '../services/music.js';
 
 export interface TurnRef {
   turnId: string;
@@ -511,34 +511,15 @@ async function handleMerchantReaction(
       if (header.title) extractedTitle = header.title;
       if (header.lyrics) lyrics = header.lyrics;
 
-      // Si le style ou la voix n'ont pas été spécifiés dans l'en-tête, extraction LLM de secours
+      // Si le style ou la voix n'ont pas été spécifiés dans l'en-tête, extraction LLM de secours partagée
       if (!extractedStyle || !normalizedVoice) {
-        try {
-          const res = await rdeps.llmProvider.completeJson({
-            system:
-              'Tu analyses EXCLUSIVEMENT le texte de chanson fourni. Ne prends en compte AUCUNE information extérieure ni ancienne commande.\n' +
-              'Le créateur indique clairement la voix et le style en haut du texte ou dans les annotations (ex: "Voix : Homme / Femme / Masculine / Féminine", "Style : Afropop / Doux / Acoustique / Mandingue / Gospel / Zouk").\n' +
-              'Extrais fidèlement :\n' +
-              '- "voice": la voix exacte mentionnée ("masculine", "féminine", "homme", "femme", "duo") ou le timbre déduit du texte.\n' +
-              '- "style": le style musical exact indiqué (ex: "Afropop", "Afropop doux", "Acoustique mandingue", "Gospel", etc.) ou déduit du texte.\n' +
-              'Réponds en JSON strict : {"voice": "<voix>", "style": "<style>"}.',
-            messages: [{ role: 'user', content: lyrics.slice(0, 2500) }],
-            temperature: 0.1,
-            maxTokens: 150,
-          });
-          const d = res.data as { voice?: string; style?: string } | undefined;
-          if (!normalizedVoice && d?.voice) {
-            extractedVoice = String(d.voice).trim();
-            const vLower = extractedVoice.toLowerCase();
-            if (vLower.includes('fem') || vLower.includes('femme')) normalizedVoice = 'female';
-            else if (vLower.includes('masc') || vLower.includes('homme')) normalizedVoice = 'male';
-            else if (vLower.includes('duo')) normalizedVoice = 'duo';
-          }
-          if (!extractedStyle && d?.style) {
-            extractedStyle = String(d.style).trim();
-          }
-        } catch (e) {
-          rdeps.log('merchant_reaction: voice/style extraction failed', { error: (e as Error).message });
+        const llmRes = await extractVoiceAndStyleWithLlm(rdeps.llmProvider, lyrics);
+        if (!normalizedVoice && llmRes.voice) {
+          extractedVoice = llmRes.rawVoice;
+          normalizedVoice = llmRes.voice;
+        }
+        if (!extractedStyle && llmRes.style) {
+          extractedStyle = llmRes.style;
         }
       }
 
@@ -598,6 +579,21 @@ async function handleMerchantReaction(
           prodTitle = firstLineCandidate.replace(/^[#*_\s]+|[#*_\s]+$/g, '');
         }
 
+        let songCreditRefund: (() => Promise<void>) | undefined;
+        if (rdeps.db.debitUserCredits) {
+          const debit = await rdeps.db.debitUserCredits(
+            rturnRef.userId,
+            1,
+            `Production chanson WhatsApp « ${prodTitle.slice(0, 40)} »`,
+            'song_generation',
+          );
+          if (!debit.ok) {
+            rtrace.push(`merchant_reaction: insufficient credits (${debit.error})`);
+            return finish('reaction_insufficient_credits');
+          }
+          songCreditRefund = debit.refund;
+        }
+
         void startBackgroundProduction({
           apiKey: rdeps.kieApiKey,
           db: rdeps.db,
@@ -612,6 +608,9 @@ async function handleMerchantReaction(
           lyrics,
           protectedSessions: rdeps.protectedSessions ?? ['anicet2'],
           log: rdeps.log,
+          onFailure: songCreditRefund,
+        }).catch(async () => {
+          if (songCreditRefund) await songCreditRefund();
         });
       } else {
         rtrace.push('merchant_reaction: kieApiKey not configured, skipping background music generation');

@@ -490,4 +490,63 @@ C'est le 1er jour de bonheur !`;
     assert.equal(res.status, 'failed');
     assert.equal(res.error, 'moderation_flagged');
   });
+
+  it('parseLyricsHeader préserve les styles riches à virgules, le Markdown et la ligne 2 sous le titre', () => {
+    const rich = parseLyricsHeader(
+      '*« POUR TOI AWA »*\n*Style : Afropop doux, guitare acoustique, tempo lent | Voix : Voix féminine*\n\n[Couplet 1]\nSous le ciel d’Abidjan...',
+    );
+    assert.equal(rich.title, 'POUR TOI AWA');
+    assert.equal(rich.style, 'Afropop doux, guitare acoustique, tempo lent');
+    assert.equal(rich.voice, 'female');
+    assert.ok(rich.lyrics.startsWith('[Couplet 1]'));
+
+    const underTitle = parseLyricsHeader(
+      '*« MON ÉTERNEL »*\nRnB soul acoustique, voix féminine\n\n[Intro]\nDouce mélodie...',
+    );
+    assert.equal(underTitle.title, 'MON ÉTERNEL');
+    assert.equal(underTitle.style, 'RnB soul acoustique');
+    assert.equal(underTitle.voice, 'female');
+    assert.ok(underTitle.lyrics.startsWith('[Intro]'));
+  });
+
+  it('RestDb.debitUserCredits débite user_metadata.credits, journalise credit_transactions et rembourse en cas d’échec', async () => {
+    const { RestDb } = await import('../src/db/rest.js');
+    let storedCredits = 2.5;
+    const txInserts: any[] = [];
+    const mockFetch = (async (url: string, init?: RequestInit) => {
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/auth/v1/admin/users/user-123') && method === 'GET') {
+        return new Response(JSON.stringify({ user_metadata: { credits: storedCredits } }), { status: 200 });
+      }
+      if (url.includes('/auth/v1/admin/users/user-123') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        storedCredits = body.user_metadata.credits;
+        return new Response(JSON.stringify({ user_metadata: body.user_metadata }), { status: 200 });
+      }
+      if (url.includes('/rest/v1/credit_transactions') && method === 'POST') {
+        const row = JSON.parse(String(init?.body || '{}'));
+        txInserts.push(row);
+        return new Response(JSON.stringify([row]), { status: 201 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const db = new RestDb({ url: 'https://example.supabase.co', secretKey: 'sec', fetchImpl: mockFetch });
+    const debit = await db.debitUserCredits('user-123', 1, 'Test chanson', 'song_generation');
+    assert.equal(debit.ok, true);
+    assert.equal(debit.newBalance, 1.5);
+    assert.equal(storedCredits, 1.5);
+    assert.equal(txInserts[0].credits_added, -1);
+    assert.equal(txInserts[0].amount_cfa, 0);
+    assert.equal(txInserts[0].payment_provider, 'STUDIO');
+
+    await debit.refund?.();
+    assert.equal(storedCredits, 2.5);
+    assert.equal(txInserts[1].credits_added, 1);
+    assert.equal(txInserts[1].kind, 'refund');
+
+    const fail = await db.debitUserCredits('user-123', 10, 'Trop cher', 'song_generation');
+    assert.equal(fail.ok, false);
+    assert.ok(fail.error?.includes('insufficient_credits'));
+  });
 });

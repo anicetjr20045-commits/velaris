@@ -47,6 +47,17 @@ export interface ParsedLyricsHeader {
 }
 
 /**
+ * Nettoie les décorations Markdown (*, _, ~), guillemets et emojis en début/fin d'une ligne d'en-tête.
+ */
+function stripHeaderDecorations(line: string): string {
+  return line
+    .trim()
+    .replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s•\-–—*`~«»"']+/u, '')
+    .replace(/[*`~«»"'\s]+$/, '')
+    .trim();
+}
+
+/**
  * Analyse chirurgicale de l'en-tête du message de paroles.
  * Extrait le style, la voix (normalisée) et le titre si présents.
  * Retire intégralement les lignes d'en-tête pour ne laisser que les paroles pures.
@@ -58,6 +69,30 @@ export function parseLyricsHeader(raw: string): ParsedLyricsHeader {
   const lines = raw.split('\n');
   const lyricsLines: string[] = [];
   let inLyricsBody = false;
+  let sawTitle = false;
+
+  const extractVoiceFromSegment = (seg: string): { found: 'male' | 'female' | 'duo' | null; cleaned: string } => {
+    let found: 'male' | 'female' | 'duo' | null = null;
+    let cleaned = seg;
+    if (/\b(?:voix|voice)?\s*[:=\-]?\s*(?:masculin(?:e)?|homme|d'homme|male)\b/i.test(seg) && /\b(?:voix\s*[:=\-]?\s*)?(?:masculin(?:e)?|homme|d'homme|male)\b/i.test(seg)) {
+      found = 'male';
+      cleaned = seg.replace(/,?\s*\b(?:voix|voice)\s*[:=\-]?\s*(?:masculin(?:e)?|homme|d'homme|male)\b/gi, '')
+        .replace(/,?\s*\b(?:masculin(?:e)?|homme|d'homme|male)\b/gi, '')
+        .trim();
+    } else if (/\b(?:voix\s*[:=\-]?\s*)?(?:féminin(?:e)?|femme|de\s*femme|female)\b/i.test(seg)) {
+      found = 'female';
+      cleaned = seg.replace(/,?\s*\b(?:voix|voice)\s*[:=\-]?\s*(?:féminin(?:e)?|femme|de\s*femme|female)\b/gi, '')
+        .replace(/,?\s*\b(?:féminin(?:e)?|femme|de\s*femme|female)\b/gi, '')
+        .trim();
+    } else if (/\b(?:voix\s*[:=\-]?\s*)?(?:duo|duet|mixte)\b/i.test(seg)) {
+      found = 'duo';
+      cleaned = seg.replace(/,?\s*\b(?:voix|voice)\s*[:=\-]?\s*(?:duo|duet|mixte)\b/gi, '')
+        .replace(/,?\s*\b(?:duo|duet|mixte)\b/gi, '')
+        .trim();
+    }
+    cleaned = cleaned.replace(/^[,;\s-]+|[,;\s-]+$/g, '').trim();
+    return { found, cleaned };
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -80,68 +115,57 @@ export function parseLyricsHeader(raw: string): ParsedLyricsHeader {
       continue;
     }
 
-    // Retirer les crochets ou parenthèses englobantes : "[Style: ...]" ou "(Style ...)"
-    const unbracketed = trimmed.replace(/^[\[\(](.*)[\]\)]$/, '$1').trim();
+    // Retirer les crochets, parenthèses et décorations Markdown/emoji en début de ligne
+    const noDecor = stripHeaderDecorations(trimmed);
+    const unbracketed = stripHeaderDecorations(noDecor.replace(/^[\[\(](.*)[\]\)]$/, '$1'));
 
     // 1. Détection du titre en début de message (ex: *« LE ROI DU 5 AVRIL »* ou "Titre: ...")
     const explicitTitle = unbracketed.match(/^(?:titre|title)\s*[:=\-]?\s*(.+)$/i);
     let matchedTitleStr: string | null = null;
     if (explicitTitle && explicitTitle[1]) {
-      matchedTitleStr = explicitTitle[1].trim();
-    } else if (!title && /^[*_«"]+(.+?)[*_»"]+$/.test(unbracketed)) {
-      matchedTitleStr = unbracketed.replace(/^[*_«"\s]+|[*_»"\s]+$/g, '').trim();
+      matchedTitleStr = stripHeaderDecorations(explicitTitle[1]);
+    } else if (!title && /^[*_«"]+(.+?)[*_»"]+$/.test(trimmed)) {
+      matchedTitleStr = unbracketed;
     }
 
-    if (matchedTitleStr) {
-      if (!/^(?:style|voix|voice|genre|rythme)\b/i.test(matchedTitleStr)) {
-        title = matchedTitleStr;
-        continue;
-      }
+    if (matchedTitleStr && !/^(?:style|voix|voice|genre|rythme)\b/i.test(matchedTitleStr)) {
+      title = matchedTitleStr;
+      sawTitle = true;
+      continue;
     }
 
-    // 2. Détection des métadonnées de style et de voix (avec ou sans deux-points/égal)
-    const hasMetaKeyword = /(?:^|[|;,\/•]|\s+-\s+)\s*(?:style|genre|rythme|tempo|voix|voice)\b/i.test(unbracketed);
-    const hasVoiceMention = /\b(?:voix\s*(?:masculine|féminine|femme|homme|d'homme|de\s*femme)|voix\s*[:=\s-]|voice\s*[:=\s-]|male\s*voice|female\s*voice|chanteur|chanteuse)\b/i.test(unbracketed);
+    // 2. Détection des métadonnées de style et de voix (jamais splitter sur la virgule pour préserver les styles riches)
+    const hasMetaKeyword = /(?:^|[|;•]|\s+-\s+)\s*(?:style|genre|rythme|tempo|voix|voice)\b/i.test(unbracketed);
+    const hasVoiceMention = /\b(?:voix\s*(?:masculine|féminine|femme|homme|d'homme|de\s*femme|duo|mixte)|voix\s*[:=\s-]|voice\s*[:=\s-]|male\s*voice|female\s*voice|chanteur|chanteuse)\b/i.test(unbracketed);
+    const isLineUnderTitleMeta = sawTitle && !style && unbracketed.length <= 100 && !/[.!?…]$/.test(unbracketed) && lyricsLines.length === 0;
 
-    if (hasMetaKeyword || hasVoiceMention) {
-      const segments = unbracketed.split(/[|;,\/•]|\s+-\s+/);
+    if (hasMetaKeyword || hasVoiceMention || isLineUnderTitleMeta) {
+      const segments = unbracketed.split(/[|;•]|\s+-\s+/);
       for (const seg of segments) {
-        const s = seg.trim();
+        const s = stripHeaderDecorations(seg);
         if (!s) continue;
 
-        // Détection de la voix
-        const vm = s.match(/^(?:voix|voice)\s*[:=\s-]?\s*(.+)$/i);
+        // Détection explicite "Voix : ..."
+        const vm = s.match(/^(?:voix|voice)\s*[:=\-]?\s*(.+)$/i);
         if (vm && vm[1]) {
           voice = vm[1].trim();
-        } else if (/\b(?:voix\s*)?(?:masculin(?:e)?|homme|d'homme|male)\b/i.test(s)) {
-          voice = 'male';
-        } else if (/\b(?:voix\s*)?(?:féminin(?:e)?|femme|de\s*femme|female)\b/i.test(s)) {
-          voice = 'female';
-        } else if (/\b(?:duo|duet|mixte)\b/i.test(s)) {
-          voice = 'duo';
+          continue;
         }
 
-        // Détection du style
-        const sm = s.match(/^(?:style|genre|rythme)\s*[:=\s-]?\s*(.+)$/i);
+        // Détection explicite "Style : ..."
+        const sm = s.match(/^(?:style|genre|rythme|tempo)\s*[:=\-]?\s*(.+)$/i);
         if (sm && sm[1]) {
-          let candidateStyle = sm[1].trim();
-          // Si la mention de voix est imbriquée dans le style (ex: "Afrobeat Nigerian, voix masculine")
-          if (/\b(?:voix\s*)?(?:masculin(?:e)?|homme|d'homme|male)\b/i.test(candidateStyle)) {
-            if (!voice) voice = 'male';
-            candidateStyle = candidateStyle.replace(/,?\s*(?:voix\s*)?(?:masculin(?:e)?|homme|d'homme|male)\b/gi, '').trim();
-          } else if (/\b(?:voix\s*)?(?:féminin(?:e)?|femme|de\s*femme|female)\b/i.test(candidateStyle)) {
-            if (!voice) voice = 'female';
-            candidateStyle = candidateStyle.replace(/,?\s*(?:voix\s*)?(?:féminin(?:e)?|femme|de\s*femme|female)\b/gi, '').trim();
-          } else if (/\b(?:duo|duet|mixte)\b/i.test(candidateStyle)) {
-            if (!voice) voice = 'duo';
-            candidateStyle = candidateStyle.replace(/,?\s*(?:duo|duet|mixte)\b/gi, '').trim();
-          }
-          if (candidateStyle) style = candidateStyle;
-        } else if (!style && !/^(?:titre|title)\b/i.test(s) && s.length >= 3) {
-          if (/(?:afro|rumba|zouk|gospel|reggae|pop|acoustique|dansant|doux|rap|drill|amapiano|highlife|coupé-décalé)/i.test(s)) {
-            // Nettoyer si la voix était collée
-            style = s.replace(/,?\s*(?:voix\s*)?(?:masculin(?:e)?|homme|d'homme|féminin(?:e)?|femme|de\s*femme)\b/gi, '').trim();
-          }
+          const { found, cleaned } = extractVoiceFromSegment(sm[1].trim());
+          if (found && !voice) voice = found;
+          if (cleaned) style = cleaned;
+          continue;
+        }
+
+        // Segment sans mot-clé (ex: "RnB soul doux, voix féminine" sous le titre)
+        const { found, cleaned } = extractVoiceFromSegment(s);
+        if (found && !voice) voice = found;
+        if (!style && cleaned && !/^(?:titre|title)\b/i.test(cleaned) && cleaned.length >= 3) {
+          style = cleaned;
         }
       }
       continue;
@@ -158,7 +182,6 @@ export function parseLyricsHeader(raw: string): ParsedLyricsHeader {
     else if (v.includes('duo') || v.includes('duet') || v.includes('mixte')) normalizedVoice = 'duo';
   }
 
-  // Si le style mentionne encore la voix
   if (!normalizedVoice && style) {
     const s = style.toLowerCase();
     if (s.includes('femme') || s.includes('féminine') || s.includes('voix femme') || s.includes('voix féminine')) {
@@ -177,6 +200,42 @@ export function parseLyricsHeader(raw: string): ParsedLyricsHeader {
     title,
     lyrics: lyricsLines.join('\n').trim(),
   };
+}
+
+/**
+ * Filet de sécurité LLM isolé pour extraire voix et style si l'en-tête était absent ou ambigu.
+ */
+export async function extractVoiceAndStyleWithLlm(
+  llm: { completeJson: (req: any) => Promise<{ data?: unknown }> },
+  lyrics: string,
+): Promise<{ voice: 'male' | 'female' | 'duo' | null; rawVoice: string | null; style: string | null }> {
+  try {
+    const res = await llm.completeJson({
+      system:
+        'Tu analyses EXCLUSIVEMENT le texte de chanson fourni. Ne prends en compte AUCUNE information extérieure ni ancienne commande.\n' +
+        'Le créateur indique souvent la voix et le style en haut du texte ou dans les annotations (ex: "Voix : Homme / Femme / Masculine / Féminine", "Style : Afropop / Doux / Acoustique / Mandingue / Gospel / Zouk / RnB").\n' +
+        'Extrais fidèlement :\n' +
+        '- "voice": la voix exacte mentionnée ("masculine", "féminine", "homme", "femme", "duo") ou le timbre déduit du texte.\n' +
+        '- "style": le style musical exact indiqué (ex: "Afropop doux", "Acoustique mandingue", "Gospel", "RnB soul") ou déduit du texte.\n' +
+        'Réponds en JSON strict : {"voice": "<voix>", "style": "<style>"}.',
+      messages: [{ role: 'user', content: lyrics.slice(0, 2500) }],
+      temperature: 0.1,
+      maxTokens: 150,
+    });
+    const d = res.data as { voice?: string; style?: string } | undefined;
+    let voice: 'male' | 'female' | 'duo' | null = null;
+    const rawVoice = d?.voice ? String(d.voice).trim() : null;
+    if (rawVoice) {
+      const vLower = rawVoice.toLowerCase();
+      if (vLower.includes('fem') || vLower.includes('femme')) voice = 'female';
+      else if (vLower.includes('masc') || vLower.includes('homme') || vLower.includes('male')) voice = 'male';
+      else if (vLower.includes('duo') || vLower.includes('duet')) voice = 'duo';
+    }
+    const style = d?.style ? String(d.style).trim() : null;
+    return { voice, rawVoice, style };
+  } catch {
+    return { voice: null, rawVoice: null, style: null };
+  }
 }
 
 /**
@@ -709,6 +768,7 @@ export interface BackgroundProductionOpts {
   fetchImpl?: typeof fetch | undefined;
   pollIntervalMs?: number | undefined;
   log: (line: string, data?: Record<string, unknown>) => void;
+  onFailure?: (() => Promise<void>) | undefined;
 }
 
 /**
@@ -737,6 +797,7 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
   const gen = await generateKieSong(apiKey, { lyrics, voice, style, title, orderId }, fetchImpl);
   if (!gen.success || !gen.taskId) {
     log('🎵 Kie music generation launch failed', { orderId, error: gen.error });
+    await opts.onFailure?.().catch(() => undefined);
     return;
   }
 
@@ -752,6 +813,7 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
     if (polls > maxPolls) {
       clearInterval(poller);
       log('🎵 Kie polling timed out after 8 minutes', { orderId, taskId });
+      await opts.onFailure?.().catch(() => undefined);
       return;
     }
 
@@ -765,6 +827,7 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
 
       if (pollRes.status === 'failed') {
         log('🎵 Kie generation failed', { orderId, taskId, error: pollRes.error });
+        await opts.onFailure?.().catch(() => undefined);
         return;
       }
 

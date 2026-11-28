@@ -4,12 +4,25 @@
  * est atomique côté base. Aucun SQL n'est construit ici.
  */
 
+export interface EngineCreditDebitResult {
+  ok: boolean;
+  error?: string;
+  newBalance?: number;
+  refund?: () => Promise<void>;
+}
+
 export interface Db {
   rpc<T>(fn: string, args: Record<string, unknown>): Promise<T>;
   queryTable?<T>(table: string, queryParams?: string): Promise<T>;
   insertRow?<T>(table: string, row: Record<string, unknown>): Promise<T>;
   updateRows?<T>(table: string, matchQuery: string, data: Record<string, unknown>): Promise<T>;
   deleteRows?<T>(table: string, matchQuery: string): Promise<T>;
+  debitUserCredits?(
+    userId: string,
+    amount: number,
+    reason: string,
+    kind?: string,
+  ): Promise<EngineCreditDebitResult>;
 }
 
 export class DbError extends Error {
@@ -155,5 +168,102 @@ export class RestDb implements Db {
       throw new DbError(`delete ${table} : HTTP ${res.status} ${text.slice(0, 300)}`, res.status, res.status >= 500);
     }
     return (text ? JSON.parse(text) : []) as T;
+  }
+
+  async debitUserCredits(
+    userId: string,
+    amount: number,
+    reason: string,
+    kind = 'whatsapp_automation',
+  ): Promise<EngineCreditDebitResult> {
+    if (!userId || amount <= 0) return { ok: true };
+    const headers = {
+      apikey: this.opts.secretKey,
+      Authorization: `Bearer ${this.opts.secretKey}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    try {
+      const userRes = await this.fetchImpl(`${this.opts.url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!userRes.ok) {
+        return { ok: false, error: `auth_lookup_failed_${userRes.status}` };
+      }
+      const userData = (await userRes.json()) as { user_metadata?: Record<string, unknown> };
+      const meta = userData?.user_metadata || {};
+      const currentBalance = Math.round((Number(meta.credits) || 0) * 100) / 100;
+      if (currentBalance < amount) {
+        return { ok: false, error: `insufficient_credits (${currentBalance} < ${amount})` };
+      }
+      const newBalance = Math.max(0, Math.round((currentBalance - amount) * 100) / 100);
+      const updRes = await this.fetchImpl(`${this.opts.url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          user_metadata: {
+            ...meta,
+            credits: newBalance,
+            updated_at: new Date().toISOString(),
+          },
+        }),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!updRes.ok) {
+        return { ok: false, error: `credit_update_failed_${updRes.status}` };
+      }
+      await this.insertRow('credit_transactions', {
+        user_id: userId,
+        amount_cfa: 0,
+        credits_added: -amount,
+        balance_after: newBalance,
+        transaction_ref: `DEBIT-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        payment_provider: 'STUDIO',
+        status: 'SUCCESS',
+        kind,
+        reason: reason.slice(0, 120),
+      }).catch(() => undefined);
+
+      const refund = async () => {
+        try {
+          const rRes = await this.fetchImpl(`${this.opts.url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+            method: 'GET',
+            headers,
+            signal: AbortSignal.timeout(this.timeoutMs),
+          });
+          if (!rRes.ok) return;
+          const rData = (await rRes.json()) as { user_metadata?: Record<string, unknown> };
+          const rMeta = rData?.user_metadata || {};
+          const rBal = Math.round(((Number(rMeta.credits) || 0) + amount) * 100) / 100;
+          await this.fetchImpl(`${this.opts.url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify({
+              user_metadata: { ...rMeta, credits: rBal, updated_at: new Date().toISOString() },
+            }),
+            signal: AbortSignal.timeout(this.timeoutMs),
+          });
+          await this.insertRow('credit_transactions', {
+            user_id: userId,
+            amount_cfa: 0,
+            credits_added: amount,
+            balance_after: rBal,
+            transaction_ref: `REFUND-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            payment_provider: 'STUDIO',
+            status: 'SUCCESS',
+            kind: 'refund',
+            reason: `Remboursement : ${reason}`.slice(0, 120),
+          }).catch(() => undefined);
+        } catch {
+          // ignore
+        }
+      };
+
+      return { ok: true, newBalance, refund };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
   }
 }

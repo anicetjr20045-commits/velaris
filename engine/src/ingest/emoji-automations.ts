@@ -6,7 +6,7 @@ import {
   composeLyrics,
   type ChatMessageForBrief,
 } from '../llm/lyrics-composer.js';
-import { startBackgroundProduction, parseLyricsHeader } from '../services/music.js';
+import { startBackgroundProduction, parseLyricsHeader, extractVoiceAndStyleWithLlm } from '../services/music.js';
 
 export interface EmojiAutomationContext {
   waha?: WahaClient | undefined;
@@ -405,12 +405,34 @@ async function handleAutonomousLyricsGenerationAndDelivery(
 
     log(`✍️ Analyse de ${chatForBrief.length} messages (textes et vocaux transcrits)...`);
 
-    // 6. Extraction intelligente des rôles et des données de brief
-    const extracted = await extractLyricsBriefFromChat(ctx.llmProvider, {
-      messages: chatForBrief,
-      reactedText,
-      studioName: 'Velaris Studio',
-    });
+    // 6. Vérification et débit de 0.1 crédit (si userId connu et débit serveur actif)
+    let lyricsCreditRefund: (() => Promise<void>) | undefined;
+    if (userId && ctx.db.debitUserCredits) {
+      const debit = await ctx.db.debitUserCredits(
+        userId,
+        0.1,
+        `Génération paroles WhatsApp (${targetChatId})`,
+        'lyrics_generation',
+      );
+      if (!debit.ok) {
+        log(`✍️ Crédit insuffisant pour ${userId} : ${debit.error}`);
+        return { executed: false, error: debit.error || 'insufficient_credits' };
+      }
+      lyricsCreditRefund = debit.refund;
+    }
+
+    // 7. Extraction intelligente des rôles et des données de brief
+    let extracted: Awaited<ReturnType<typeof extractLyricsBriefFromChat>>;
+    try {
+      extracted = await extractLyricsBriefFromChat(ctx.llmProvider, {
+        messages: chatForBrief,
+        reactedText,
+        studioName: 'Velaris Studio',
+      });
+    } catch (extractErr) {
+      if (lyricsCreditRefund) await lyricsCreditRefund();
+      throw extractErr;
+    }
 
     log(`✍️ Briefs extraits : ${extracted.briefs.length} chanson(s) détectée(s)`, {
       isMultiSong: extracted.isMultiSong,
@@ -421,30 +443,36 @@ async function handleAutonomousLyricsGenerationAndDelivery(
       })),
     });
 
-    // 7. Composition et livraison pour chaque chanson
+    // 8. Composition et livraison pour chaque chanson
     for (let i = 0; i < extracted.briefs.length; i++) {
       const brief = extracted.briefs[i]!;
 
       log(`✍️ Rédaction de la chanson ${i + 1}/${extracted.briefs.length} pour ${brief.recipientName}...`);
-      const composed = await composeLyrics(ctx.llmProvider, {
-        recipientName: brief.recipientName,
-        recipientRelation: brief.recipientRelation,
-        senderName: brief.senderName,
-        occasion: brief.occasion,
-        style: brief.style,
-        voice: brief.voice,
-        language: brief.language,
-        memories: brief.memories,
-        studioName: 'Velaris Studio',
-      });
+      let composed: Awaited<ReturnType<typeof composeLyrics>>;
+      try {
+        composed = await composeLyrics(ctx.llmProvider, {
+          recipientName: brief.recipientName,
+          recipientRelation: brief.recipientRelation,
+          senderName: brief.senderName,
+          occasion: brief.occasion,
+          style: brief.style,
+          voice: brief.voice,
+          language: brief.language,
+          memories: brief.memories,
+          studioName: 'Velaris Studio',
+        });
+      } catch (compErr) {
+        if (i === 0 && lyricsCreditRefund) await lyricsCreditRefund();
+        throw compErr;
+      }
 
-      // Bulle 1 : Le texte intégral de la chanson avec en-tête structuré
+      // Bulle 1 : Le texte intégral de la chanson avec en-tête structuré juste en bas du titre
       const multiLabel = extracted.briefs.length > 1 ? ` (Option ${i + 1}/${extracted.briefs.length})` : '';
       const voiceLabel = brief.voice === 'male' ? 'voix masculine' : brief.voice === 'duo' ? 'voix duo' : 'voix féminine';
       const metaHeader = `Style : ${brief.style || 'Afro-pop acoustique douce'} | Voix : ${voiceLabel}`;
       const hasHeaderAlready = /\[\s*style\b/i.test(composed.lyrics) || /style\s*[:=\s]/i.test(composed.lyrics);
       const lyricsWithHeader = hasHeaderAlready ? composed.lyrics : `${metaHeader}\n\n${composed.lyrics}`;
-      const lyricsMessage = `*« ${composed.title.toUpperCase()} »*${multiLabel}\n\n${lyricsWithHeader}`;
+      const lyricsMessage = `*« ${composed.title.toUpperCase()} »*${multiLabel}\n${lyricsWithHeader}`;
       await ctx.waha.send(session, targetChatId, {
         kind: 'text',
         text: lyricsMessage,
@@ -736,11 +764,17 @@ async function handleConfirmAndProduceSong(
       return { executed: false, error: 'lyrics_not_found' };
     }
 
-    // 4. Analyse de l'en-tête (style, voix, titre)
+    // 4. Analyse de l'en-tête (style, voix, titre) + filet de sécurité LLM isolé
     const header = parseLyricsHeader(lyrics);
     const cleanedLyrics = header.lyrics || lyrics;
     let style = header.style;
     let voice = header.voice;
+
+    if ((!style || !voice) && ctx.llmProvider) {
+      const llmExtracted = await extractVoiceAndStyleWithLlm(ctx.llmProvider, lyrics);
+      if (!voice && llmExtracted.voice) voice = llmExtracted.voice;
+      if (!style && llmExtracted.style) style = llmExtracted.style;
+    }
 
     // Si le style ou la voix ne sont pas indiqués dans le message de paroles,
     // interroger la commande existante et les derniers messages de la discussion
@@ -846,6 +880,22 @@ async function handleConfirmAndProduceSong(
 
     log(`🎵 [LANCEMENT PRODUCTION SUNO V6] Titre : "${title}" | Voix : ${finalVoice} | Style : ${finalStyle} | Commande : ${orderId || 'sans_id'}`);
 
+    // 5b. Vérification et débit de 1 crédit pour la production chanson
+    let songCreditRefund: (() => Promise<void>) | undefined;
+    if (userId && ctx.db.debitUserCredits) {
+      const debit = await ctx.db.debitUserCredits(
+        userId,
+        1,
+        `Production chanson WhatsApp « ${title.slice(0, 40)} »`,
+        'song_generation',
+      );
+      if (!debit.ok) {
+        log(`⭐ Crédit insuffisant pour ${userId} : ${debit.error}`);
+        return { executed: false, error: debit.error || 'insufficient_credits' };
+      }
+      songCreditRefund = debit.refund;
+    }
+
     // 6. Lancer la production en arrière-plan (génération Kie + polling + enfilage différé 12-15m)
     void startBackgroundProduction({
       apiKey,
@@ -861,6 +911,10 @@ async function handleConfirmAndProduceSong(
       lyrics: cleanedLyrics,
       protectedSessions: ['anicet2'],
       log,
+      onFailure: songCreditRefund,
+    }).catch(async (prodErr) => {
+      log(`❌ Échec startBackgroundProduction: ${String(prodErr)}`);
+      if (songCreditRefund) await songCreditRefund();
     });
 
     return { executed: true, action: `Production musicale lancée : "${title}" (⭐)` };
@@ -1224,6 +1278,14 @@ export async function executeEmojiAutomation(
   // EXÉCUTION D'UNE RÈGLE DYNAMIQUE CRÉÉE PAR L'UTILISATEUR
   if (customRule) {
     log?.(`⚡ [AUTOMATISATION DYNAMIQUE DÉCLENCHÉE ${rawEmoji}] : "${customRule.name}" (${customRule.action_type}) vers ${targetChatId} (source: ${chatId})`);
+
+    // Cas spécifiques : Génération autonome de paroles (0.1 cr.) et Production musicale Suno (1 cr.)
+    if (customRule.action_type === 'generate_lyrics') {
+      return await handleAutonomousLyricsGenerationAndDelivery(ctx, session, targetChatId, reactedKey);
+    }
+    if (customRule.action_type === 'produce_song') {
+      return await handleConfirmAndProduceSong(ctx, session, targetChatId, reactedKey);
+    }
 
     // Cas spécifique : Enregistrement de vente / encaissement dans le CRM
     if (customRule.action_type === 'record_payment') {

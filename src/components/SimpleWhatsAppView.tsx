@@ -21,6 +21,8 @@ import {
   LogOut,
   BadgeCheck,
   CheckCircle2,
+  Sparkles,
+  Wand2,
   type LucideIcon,
 } from 'lucide-react';
 import { useWahaSession } from '../hooks/useWaha';
@@ -100,6 +102,20 @@ const MEDIA_KINDS: KindMetadata[] = [
     badge: 'Enregistrement Vente CRM',
     icon: BadgeCheck,
     hint: 'Enregistre instantanément la commande, le montant, le client, son pays et met à jour vos statistiques.',
+  },
+  {
+    id: 'lyrics_auto',
+    label: 'Paroles IA (0.1 cr.)',
+    badge: 'Génération Paroles & Livraison',
+    icon: Wand2,
+    hint: 'Lit le brief et les vocaux du chat, rédige les paroles avec en-tête Style/Voix et les envoie au client (0.1 crédit).',
+  },
+  {
+    id: 'song_auto',
+    label: 'Chanson IA (1 cr.)',
+    badge: 'Production Chanson & Livraison',
+    icon: Sparkles,
+    hint: 'Extrait automatiquement le titre, le style et la voix depuis le texte réagi, génère la chanson et la livre au client (1 crédit).',
   },
 ];
 
@@ -190,6 +206,22 @@ Laquelle vous convient le mieux ?`,
     amount: 3000,
     currency: 'F CFA',
     confirmationMessage: 'Paiement de 3 000 F CFA bien reçu ! Votre chanson et votre montage vidéo entrent en création dans notre studio.',
+  },
+  {
+    id: 'preset-lyrics-auto',
+    name: 'Générer Paroles & Livrer (0.1 cr.)',
+    emoji: '✍️',
+    action: 'Analyse la discussion et les vocaux, rédige les paroles (avec en-tête Style | Voix) et les envoie au client.',
+    active: true,
+    kind: 'lyrics_auto',
+  },
+  {
+    id: 'preset-song-auto',
+    name: 'Produire Chanson & Livrer (1 cr.)',
+    emoji: '⭐',
+    action: 'Extrait le style et la voix depuis l’en-tête du texte réagi, lance la production et livre la chanson au client.',
+    active: true,
+    kind: 'song_auto',
   },
 ];
 
@@ -1324,6 +1356,25 @@ export const SimpleWhatsAppView: FC = () => {
 
               {/* Contenu spécifique au type */}
               <div className="space-y-3 pt-1">
+                {(draft.kind === 'lyrics_auto' || draft.kind === 'song_auto') && (
+                  <div className="p-4 rounded-2xl bg-[#06070A] border border-white/[0.08] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">
+                        {draft.kind === 'lyrics_auto'
+                          ? 'Génération autonome de paroles & livraison'
+                          : 'Production musicale & livraison automatique'}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#E2BD6B]/15 text-[#E2BD6B] font-mono text-[11px] font-semibold">
+                        {draft.kind === 'lyrics_auto' ? '0.1 crédit / texte' : '1 crédit / chanson'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#8A90A0] leading-relaxed">
+                      {draft.kind === 'lyrics_auto'
+                        ? 'En réagissant avec cet emoji dans un chat WhatsApp, le moteur lit les derniers messages et vocaux transcrits, rédige les paroles avec l’en-tête Style | Voix juste sous le titre, puis les envoie au client.'
+                        : 'En réagissant avec cet emoji sur un message de paroles, le moteur extrait automatiquement le titre, le style et la voix depuis l’en-tête (ou par analyse IA de secours), produit la chanson et la livre au client.'}
+                    </p>
+                  </div>
+                )}
                 {draft.kind === 'payment' && (
                   <div className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

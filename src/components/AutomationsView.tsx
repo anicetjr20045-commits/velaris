@@ -82,6 +82,10 @@ const MEDIA_KINDS: { id: AutomationMediaKind; label: string; pill: string; icon:
     hint: 'Grille tarifaire, reçu ou visuel : PDF ou image.',
   },
   { id: 'video', label: 'Vidéo', pill: 'Envoyer une vidéo', icon: Video, accept: 'video/mp4,video/quicktime,.mp4,.mov', hint: 'Démo ou extrait de clip, MP4 de préférence.' },
+  { id: 'music', label: 'Musique', pill: 'Envoyer une musique', icon: Type, hint: 'Fichier audio MP3.' },
+  { id: 'payment', label: 'Encaissement', pill: 'Encaisser une vente', icon: Type, hint: 'Enregistre une vente CRM.' },
+  { id: 'lyrics_auto', label: 'Paroles IA (0.1 cr.)', pill: 'Générer paroles & livrer', icon: Type, hint: 'Rédige les paroles depuis le chat et les envoie au client (0.1 crédit).' },
+  { id: 'song_auto', label: 'Chanson IA (1 cr.)', pill: 'Produire chanson & livrer', icon: Type, hint: 'Extrait style/voix du texte réagi, produit la chanson et la livre (1 crédit).' },
 ];
 const KIND_META = Object.fromEntries(MEDIA_KINDS.map(k => [k.id, k])) as Record<AutomationMediaKind, (typeof MEDIA_KINDS)[number]>;
 

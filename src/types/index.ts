@@ -78,7 +78,7 @@ export interface PipelineLead {
 }
 
 /** Type de réponse envoyée par une règle (texte, vocal PTT, document/PDF, vidéo, encaissement de vente) */
-export type AutomationMediaKind = 'text' | 'voice' | 'music' | 'document' | 'video' | 'payment';
+export type AutomationMediaKind = 'text' | 'voice' | 'music' | 'document' | 'video' | 'payment' | 'lyrics_auto' | 'song_auto';
 
 export interface AutomationRule {
   id: string;

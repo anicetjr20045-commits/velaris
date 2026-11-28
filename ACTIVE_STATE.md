@@ -25,7 +25,12 @@
 ## 🎯 Statut Actuel & Point de Reprise
 
 - **Projet** : `velaris` (`/root/projets/velaris`) ➔ **Velaris Academy & Studio** (`https://app.djelia.store` & `https://velaris-dun.vercel.app`)
-- **Dernière mise à jour** : 28 Novembre 2026 (00:13 UTC)
+- **Dernière mise à jour** : 28 Novembre 2026 (15:16 UTC)
+- **Déclencheurs Emoji Autonomes (Paroles `0.1 cr.` & Chanson `1 cr.`) + Extraction Style/Voix Durcie (`engine/` + `SimpleWhatsAppView.tsx`)** :
+  - `engine/src/services/music.ts` : durcissement de `parseLyricsHeader` (nettoyage Markdown/emojis, préservation des styles riches à virgules, détection automatique de la ligne 2 sous le titre même sans mot-clé `Style :`, nettoyage `, Voix:`) et extraction `extractVoiceAndStyleWithLlm` partagée entre `emoji-automations.ts` et `run-turn.ts`.
+  - `engine/src/db/rest.ts` & `engine/src/ingest/emoji-automations.ts` : support `debitUserCredits` avec remboursement automatique en cas d'échec (`0.1` crédit pour `generate_lyrics` / `✍️`, `1` crédit pour `produce_song` / `⭐`), en-tête `Style : ... | Voix : ...` collé juste sous le titre, et routage des règles dynamiques `generate_lyrics` / `produce_song` depuis `automation_rules`.
+  - `src/types/index.ts`, `src/services/supabase.ts`, `src/components/SimpleWhatsAppView.tsx`, `src/components/AutomationsView.tsx` : exposition des deux types d'actions configurables (`lyrics_auto` / `song_auto`) et des presets `✍️` et `⭐`.
+  - Validation : 262/262 tests moteur (`npm test`) et build frontend (`vite build`) passés à 100 %.
 - **Optimisation Landing Page & Floutage Meta (`LandingPage.tsx`, `public/proofs/proof_ads.jpg`)** :
   - `src/components/LandingPage.tsx` : ouverture réelle d'`AuthModal` (`login` / `signup`) pour les visiteurs non connectés, alignement de la commission affiliation à **50 % net (600 F CFA)**, suppression de la mention `Suno V6`, et grille 2×2 sur mobile pour les 4 onglets de preuves.
   - `public/proofs/proof_ads.jpg` : miniatures de page Facebook et en-tête de compte floutés.

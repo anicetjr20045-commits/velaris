@@ -347,6 +347,8 @@ const VIDEO_EXT = /\.(mp4|mov|m4v|webm|3gp)$/i;
 const AUDIO_EXT = /\.(mp3|wav|m4a|ogg|opus|flac|aac)$/i;
 
 function actionTypeToKind(actionType: string | null, mediaPath: string | null): AutomationMediaKind {
+  if (actionType === 'generate_lyrics') return 'lyrics_auto';
+  if (actionType === 'produce_song') return 'song_auto';
   if (actionType === 'record_payment') return 'payment';
   if (actionType === 'send_voice') return 'voice';
   if (actionType === 'send_media') {
@@ -421,7 +423,13 @@ export async function saveAutomationRule(rule: {
   let text_body: string | null = null;
   let caption: string | null = null;
 
-  if (kind === 'payment') {
+  if (kind === 'lyrics_auto') {
+    action_type = 'generate_lyrics';
+    caption = rule.action || 'Génération autonome des paroles avec en-tête Style/Voix et livraison WhatsApp (0.1 crédit).';
+  } else if (kind === 'song_auto') {
+    action_type = 'produce_song';
+    caption = rule.action || 'Extraction automatique du style et de la voix, production musicale et livraison WhatsApp (1 crédit).';
+  } else if (kind === 'payment') {
     action_type = 'record_payment';
     text_body = JSON.stringify({
       offerName: rule.offerName || rule.name,
@@ -446,7 +454,7 @@ export async function saveAutomationRule(rule: {
     trigger_value: rule.emoji,
     action_type,
     text_body,
-    media_path: kind === 'payment' || kind === 'text' ? null : rule.mediaPath ?? null,
+    media_path: kind === 'payment' || kind === 'text' || kind === 'lyrics_auto' || kind === 'song_auto' ? null : rule.mediaPath ?? null,
     caption,
     enabled: rule.active,
   };
