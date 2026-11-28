@@ -10,6 +10,7 @@ import {
   Unlock,
   Copy,
   Check,
+  X,
   ExternalLink,
   Sparkles,
   Share2,
@@ -198,6 +199,7 @@ export const StudioView: FC<StudioViewProps> = ({
   const [songLyrics, setSongLyrics] = useState(currentOrder?.transcription || '');
   const [isGeneratingSong, setIsGeneratingSong] = useState(false);
   const [isOptimizingStyle, setIsOptimizingStyle] = useState(false);
+  const [proposedStyle, setProposedStyle] = useState<string | null>(null);
   const [generationStep, setGenerationStep] = useState<string | null>(null);
   const [formMode, setFormMode] = useState<'create' | 'remix'>('create');
   const [remixSource, setRemixSource] = useState<{ title: string; style?: string; uploadUrl?: string; taskId?: string; audioId?: string } | null>(null);
@@ -319,9 +321,9 @@ export const StudioView: FC<StudioViewProps> = ({
         notifyStudio(json.error || 'Impossible d’optimiser ce style pour le moment.', 'error');
         return;
       }
-      setSongStyle(json.optimizedStyle);
+      setProposedStyle(json.optimizedStyle);
       void refreshBilling();
-      notifyStudio('Style optimisé pour une qualité studio maximale.', 'ok');
+      notifyStudio('Style optimisé proposé ci-dessous. Validez-le pour l’appliquer.', 'ok');
     } catch {
       notifyStudio('Erreur réseau lors de l’optimisation du style.', 'error');
     } finally {
@@ -1479,7 +1481,10 @@ export const StudioView: FC<StudioViewProps> = ({
                     {songStyle && (
                       <button
                         type="button"
-                        onClick={() => setSongStyle('')}
+                        onClick={() => {
+                          setSongStyle('');
+                          setProposedStyle(null);
+                        }}
                         className="p-1 rounded-lg text-white/40 hover:text-rose-400 hover:bg-white/[0.06] transition-colors cursor-pointer"
                         title="Vider le style"
                       >
@@ -1499,11 +1504,49 @@ export const StudioView: FC<StudioViewProps> = ({
                       notifyStudio(`Limite atteinte : le style ne doit pas dépasser ${KIE_LIMITS.style} caractères.`, 'warn');
                     }
                   }}
-                  placeholder="Choisissez un style ci-dessous ou tapez un style puis cliquez sur « Optimiser le style (IA) »..."
+                  placeholder="Décrivez le style en langage naturel (ex: une rumba douce avec guitare acoustique et piano, ambiance romantique) puis cliquez sur « Optimiser le style (IA) »..."
                   className={`w-full px-3.5 py-2.5 rounded-2xl bg-[#050608] border text-xs text-white focus:outline-none leading-relaxed resize-none ${
                     isStyleOver ? 'border-rose-500 focus:border-rose-400' : 'border-white/[0.08] focus:border-[#E2BD6B]'
                   }`}
                 />
+                {proposedStyle && (
+                  <div className="rounded-2xl border border-[#E2BD6B]/30 bg-[#08090C] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#E2BD6B]">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Proposition de style optimisé</span>
+                      </span>
+                      <span className="font-mono text-[10px] text-[#8A90A0]">
+                        {proposedStyle.length} / {KIE_LIMITS.style}
+                      </span>
+                    </div>
+                    <p className="text-xs text-white/90 leading-relaxed whitespace-pre-wrap">
+                      {proposedStyle}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSongStyle(proposedStyle);
+                          setProposedStyle(null);
+                          notifyStudio('Style optimisé validé et appliqué.', 'ok');
+                        }}
+                        className="px-3 py-1.5 rounded-full bg-white text-black text-[11px] font-semibold hover:bg-white/90 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Valider ce style</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProposedStyle(null)}
+                        className="px-3 py-1.5 rounded-full border border-white/[0.1] bg-white/[0.03] text-[11px] font-medium text-[#8A90A0] hover:text-white transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Garder mon texte</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {isStyleOver && (
                   <p className="text-[11px] text-rose-400">
                     Dépassement de {songStyle.length - KIE_LIMITS.style} caractère(s) sur la limite ({KIE_LIMITS.style} max).
