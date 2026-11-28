@@ -228,6 +228,7 @@ export async function getLiveAutomationRules(): Promise<AutomationRule[]> {
       let amount: number | undefined = undefined;
       let currency: string | undefined = undefined;
       let confirmationMessage: string | undefined = undefined;
+      let delayMinutes: number | undefined = undefined;
 
       if (kind === 'payment') {
         try {
@@ -240,6 +241,15 @@ export async function getLiveAutomationRules(): Promise<AutomationRule[]> {
           offerName = r.name;
           const match = (r.text_body || '').match(/(\d+[\d\s]*)/);
           if (match) amount = parseInt(match[1].replace(/\s/g, ''), 10);
+        }
+      } else if (kind === 'lyrics_auto' || kind === 'song_auto') {
+        try {
+          const parsed = JSON.parse(r.text_body || '{}');
+          if (typeof parsed.delayMinutes === 'number' && Number.isFinite(parsed.delayMinutes)) {
+            delayMinutes = Math.max(0, Math.round(parsed.delayMinutes));
+          }
+        } catch {
+          delayMinutes = kind === 'song_auto' ? 13 : 0;
         }
       }
 
@@ -257,6 +267,7 @@ export async function getLiveAutomationRules(): Promise<AutomationRule[]> {
         amount,
         currency,
         confirmationMessage,
+        delayMinutes,
       };
     });
   } catch {
@@ -417,6 +428,7 @@ export async function saveAutomationRule(rule: {
   amount?: number;
   currency?: string;
   confirmationMessage?: string;
+  delayMinutes?: number;
 }): Promise<string | null> {
   const kind = rule.kind ?? 'text';
   let action_type = 'send_text';
@@ -425,10 +437,22 @@ export async function saveAutomationRule(rule: {
 
   if (kind === 'lyrics_auto') {
     action_type = 'generate_lyrics';
-    caption = rule.action || 'Génération autonome des paroles avec en-tête Style/Voix et livraison WhatsApp (0.1 crédit).';
+    const delay = typeof rule.delayMinutes === 'number' && Number.isFinite(rule.delayMinutes)
+      ? Math.max(0, Math.round(rule.delayMinutes))
+      : 0;
+    text_body = JSON.stringify({ delayMinutes: delay });
+    caption = delay > 0
+      ? `Génération des paroles et livraison programmée sous ${delay} min (0.1 crédit).`
+      : 'Génération autonome des paroles avec en-tête Style/Voix et livraison immédiate (0.1 crédit).';
   } else if (kind === 'song_auto') {
     action_type = 'produce_song';
-    caption = rule.action || 'Extraction automatique du style et de la voix, production musicale et livraison WhatsApp (1 crédit).';
+    const delay = typeof rule.delayMinutes === 'number' && Number.isFinite(rule.delayMinutes)
+      ? Math.max(0, Math.round(rule.delayMinutes))
+      : 13;
+    text_body = JSON.stringify({ delayMinutes: delay });
+    caption = delay > 0
+      ? `Extraction style/voix, production musicale et livraison programmée sous ${delay} min (1 crédit).`
+      : 'Extraction style/voix, production musicale et livraison immédiate (1 crédit).';
   } else if (kind === 'payment') {
     action_type = 'record_payment';
     text_body = JSON.stringify({

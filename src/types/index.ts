@@ -98,6 +98,8 @@ export interface AutomationRule {
   amount?: number;
   currency?: string;
   confirmationMessage?: string;
+  /** Délai programmé en minutes avant envoi au client (pour Paroles IA et Chanson IA) */
+  delayMinutes?: number;
 }
 
 export interface AutomationLog {

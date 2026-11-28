@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { WahaClient } from '../send/waha-client.js';
 import type { Db } from '../db/rest.js';
 import type { DeepSeekProvider } from '../llm/deepseek.js';
@@ -297,6 +298,7 @@ async function handleAutonomousLyricsGenerationAndDelivery(
   session: string,
   chatId: string,
   reactedKey: string,
+  options?: { delayMinutes?: number | undefined },
 ): Promise<{ executed: boolean; action?: string; error?: string }> {
   const log = ctx.log ?? console.log;
 
@@ -473,20 +475,11 @@ async function handleAutonomousLyricsGenerationAndDelivery(
       const hasHeaderAlready = /\[\s*style\b/i.test(composed.lyrics) || /style\s*[:=\s]/i.test(composed.lyrics);
       const lyricsWithHeader = hasHeaderAlready ? composed.lyrics : `${metaHeader}\n\n${composed.lyrics}`;
       const lyricsMessage = `*« ${composed.title.toUpperCase()} »*${multiLabel}\n${lyricsWithHeader}`;
-      await ctx.waha.send(session, targetChatId, {
-        kind: 'text',
-        text: lyricsMessage,
-      });
-
-      // Petite respiration humaine de 1.5s entre les deux bulles
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-
-      // Bulle 2 : Message de politesse et validation
       const validationMessage = `Merci de me donner votre retour sur le texte. Une fois la validation faite, la chanson sera finalisée et aucune modification ne pourra être apportée. 🙏`;
-      await ctx.waha.send(session, targetChatId, {
-        kind: 'text',
-        text: validationMessage,
-      });
+
+      const delayMin = typeof options?.delayMinutes === 'number' && Number.isFinite(options.delayMinutes)
+        ? Math.max(0, options.delayMinutes)
+        : 0;
 
       // 8. Persistance dans la commande en base de données
       let orderId = focusOrderId;
@@ -496,6 +489,70 @@ async function handleAutonomousLyricsGenerationAndDelivery(
         } catch {
           // ignore
         }
+      }
+
+      if (delayMin > 0 && userId) {
+        const baseMs = Date.now() + Math.round(delayMin * 60_000) + i * 4_000;
+        const t1Iso = new Date(baseMs).toISOString();
+        const t2Iso = new Date(baseMs + 2_000).toISOString();
+        const h1 = createHash('sha256').update(lyricsMessage).digest('hex').slice(0, 16);
+        const h2 = createHash('sha256').update(validationMessage).digest('hex').slice(0, 16);
+
+        await ctx.db.rpc('agent_enqueue_outbox', {
+          p_user: userId,
+          p_conversation: convId,
+          p_order: orderId || null,
+          p_turn: null,
+          p_origin: 'delivery',
+          p_kind: 'text',
+          p_purpose: 'lyrics',
+          p_is_relay: false,
+          p_session: session,
+          p_chat_id: targetChatId,
+          p_body: lyricsMessage,
+          p_media_path: null,
+          p_caption: null,
+          p_body_hash: h1,
+          p_idempotency_key: `lyrics_auto_1_${convId}_${reactedKey || baseMs}_${i}`,
+          p_lock_token: 0,
+          p_status: 'pending',
+          p_not_before: t1Iso,
+        });
+
+        await ctx.db.rpc('agent_enqueue_outbox', {
+          p_user: userId,
+          p_conversation: convId,
+          p_order: orderId || null,
+          p_turn: null,
+          p_origin: 'delivery',
+          p_kind: 'text',
+          p_purpose: 'lyrics',
+          p_is_relay: false,
+          p_session: session,
+          p_chat_id: targetChatId,
+          p_body: validationMessage,
+          p_media_path: null,
+          p_caption: null,
+          p_body_hash: h2,
+          p_idempotency_key: `lyrics_auto_2_${convId}_${reactedKey || baseMs}_${i}`,
+          p_lock_token: 0,
+          p_status: 'pending',
+          p_not_before: t2Iso,
+        });
+        log(`✍️ [PAROLES PROGRAMMÉES] Envoi prévu dans ${delayMin} min (${t1Iso}) vers ${targetChatId}`);
+      } else {
+        await ctx.waha.send(session, targetChatId, {
+          kind: 'text',
+          text: lyricsMessage,
+        });
+
+        // Petite respiration humaine de 1.5s entre les deux bulles
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+
+        await ctx.waha.send(session, targetChatId, {
+          kind: 'text',
+          text: validationMessage,
+        });
       }
 
       if (orderId) {
@@ -664,6 +721,7 @@ async function handleConfirmAndProduceSong(
   session: string,
   chatId: string,
   reactedKey: string,
+  options?: { delayMinutes?: number | undefined },
 ): Promise<{ executed: boolean; action?: string; error?: string }> {
   const log = ctx.log ?? console.log;
   const apiKey = process.env.KIE_API_KEY || '';
@@ -912,6 +970,9 @@ async function handleConfirmAndProduceSong(
       protectedSessions: ['anicet2'],
       log,
       onFailure: songCreditRefund,
+      ...(typeof options?.delayMinutes === 'number' && Number.isFinite(options.delayMinutes)
+        ? { targetDeliveryDelayMinutes: Math.max(0, options.delayMinutes) }
+        : {}),
     }).catch(async (prodErr) => {
       log(`❌ Échec startBackgroundProduction: ${String(prodErr)}`);
       if (songCreditRefund) await songCreditRefund();
@@ -1280,11 +1341,22 @@ export async function executeEmojiAutomation(
     log?.(`⚡ [AUTOMATISATION DYNAMIQUE DÉCLENCHÉE ${rawEmoji}] : "${customRule.name}" (${customRule.action_type}) vers ${targetChatId} (source: ${chatId})`);
 
     // Cas spécifiques : Génération autonome de paroles (0.1 cr.) et Production musicale Suno (1 cr.)
-    if (customRule.action_type === 'generate_lyrics') {
-      return await handleAutonomousLyricsGenerationAndDelivery(ctx, session, targetChatId, reactedKey);
-    }
-    if (customRule.action_type === 'produce_song') {
-      return await handleConfirmAndProduceSong(ctx, session, targetChatId, reactedKey);
+    if (customRule.action_type === 'generate_lyrics' || customRule.action_type === 'produce_song') {
+      let delayMinutes: number | undefined;
+      if (customRule.text_body) {
+        try {
+          const parsed = JSON.parse(customRule.text_body);
+          if (typeof parsed.delayMinutes === 'number' && Number.isFinite(parsed.delayMinutes)) {
+            delayMinutes = Math.max(0, Math.round(parsed.delayMinutes));
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (customRule.action_type === 'generate_lyrics') {
+        return await handleAutonomousLyricsGenerationAndDelivery(ctx, session, targetChatId, reactedKey, { delayMinutes });
+      }
+      return await handleConfirmAndProduceSong(ctx, session, targetChatId, reactedKey, { delayMinutes });
     }
 
     // Cas spécifique : Enregistrement de vente / encaissement dans le CRM

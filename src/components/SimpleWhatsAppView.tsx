@@ -214,6 +214,7 @@ Laquelle vous convient le mieux ?`,
     action: 'Analyse la discussion et les vocaux, rédige les paroles (avec en-tête Style | Voix) et les envoie au client.',
     active: true,
     kind: 'lyrics_auto',
+    delayMinutes: 0,
   },
   {
     id: 'preset-song-auto',
@@ -222,6 +223,7 @@ Laquelle vous convient le mieux ?`,
     action: 'Extrait le style et la voix depuis l’en-tête du texte réagi, lance la production et livre la chanson au client.',
     active: true,
     kind: 'song_auto',
+    delayMinutes: 13,
   },
 ];
 
@@ -246,6 +248,7 @@ interface DraftRule {
   amount?: number;
   currency?: string;
   confirmationMessage?: string;
+  delayMinutes?: number;
 }
 
 export const SimpleWhatsAppView: FC = () => {
@@ -451,6 +454,12 @@ export const SimpleWhatsAppView: FC = () => {
       amount: rule.amount || 3000,
       currency: rule.currency || 'F CFA',
       confirmationMessage: rule.confirmationMessage || (rule.kind === 'payment' ? rule.action : ''),
+      delayMinutes:
+        typeof rule.delayMinutes === 'number'
+          ? rule.delayMinutes
+          : rule.kind === 'song_auto'
+          ? 13
+          : 0,
       media:
         rule.kind !== 'text' && rule.kind !== 'payment' && (rule.mediaPath || rule.mediaUrl)
           ? {
@@ -585,6 +594,10 @@ export const SimpleWhatsAppView: FC = () => {
         amount: draft.amount || 3000,
         currency: draft.currency || 'F CFA',
         confirmationMessage: draft.confirmationMessage?.trim() || '',
+        delayMinutes:
+          draft.kind === 'lyrics_auto' || draft.kind === 'song_auto'
+            ? Math.max(0, Math.round(Number(draft.delayMinutes ?? (draft.kind === 'song_auto' ? 13 : 0))))
+            : undefined,
       };
 
       if (user) {
@@ -600,6 +613,7 @@ export const SimpleWhatsAppView: FC = () => {
           amount: ruleData.amount,
           currency: ruleData.currency,
           confirmationMessage: ruleData.confirmationMessage,
+          delayMinutes: ruleData.delayMinutes,
         });
 
         if (!savedId) {
@@ -1357,7 +1371,7 @@ export const SimpleWhatsAppView: FC = () => {
               {/* Contenu spécifique au type */}
               <div className="space-y-3 pt-1">
                 {(draft.kind === 'lyrics_auto' || draft.kind === 'song_auto') && (
-                  <div className="p-4 rounded-2xl bg-[#06070A] border border-white/[0.08] space-y-2">
+                  <div className="p-4 rounded-2xl bg-[#06070A] border border-white/[0.08] space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-white">
                         {draft.kind === 'lyrics_auto'
@@ -1373,6 +1387,47 @@ export const SimpleWhatsAppView: FC = () => {
                         ? 'En réagissant avec cet emoji dans un chat WhatsApp, le moteur lit les derniers messages et vocaux transcrits, rédige les paroles avec l’en-tête Style | Voix juste sous le titre, puis les envoie au client.'
                         : 'En réagissant avec cet emoji sur un message de paroles, le moteur extrait automatiquement le titre, le style et la voix depuis l’en-tête (ou par analyse IA de secours), produit la chanson et la livre au client.'}
                     </p>
+                    <div className="space-y-2 pt-1 border-t border-white/[0.06]">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-[#8A90A0]">
+                          Délai avant envoi au client (minutes)
+                        </label>
+                        <div className="relative w-28">
+                          <input
+                            type="number"
+                            min={0}
+                            max={180}
+                            value={draft.delayMinutes ?? (draft.kind === 'song_auto' ? 13 : 0)}
+                            onChange={(e) =>
+                              setDraft({ ...draft, delayMinutes: Math.max(0, Number(e.target.value)) })
+                            }
+                            className="w-full px-3 py-1.5 rounded-xl bg-[#0D0F14] border border-white/[0.1] text-xs font-mono font-bold text-white focus:outline-none focus:border-[#E2BD6B]"
+                          />
+                          <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-[#8A90A0]">
+                            min
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[0, 5, 12, 15, 20].map((m) => {
+                          const currentDelay = draft.delayMinutes ?? (draft.kind === 'song_auto' ? 13 : 0);
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setDraft({ ...draft, delayMinutes: m })}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-colors cursor-pointer ${
+                                currentDelay === m
+                                  ? 'bg-[#E2BD6B]/20 border-[#E2BD6B] text-[#E2BD6B] font-semibold'
+                                  : 'bg-[#0D0F14] border-white/[0.06] text-[#8A90A0] hover:text-white'
+                              }`}
+                            >
+                              {m === 0 ? 'Immédiat' : `${m} min`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 )}
                 {draft.kind === 'payment' && (
