@@ -25,7 +25,14 @@
 ## 🎯 Statut Actuel & Point de Reprise
 
 - **Projet** : `velaris` (`/root/projets/velaris`) ➔ **Velaris Academy & Studio** (`https://app.djelia.store` & `https://velaris-dun.vercel.app`)
-- **Dernière mise à jour** : 28 Novembre 2026 (15:16 UTC)
+- **Dernière mise à jour** : 29 Novembre 2026 (12:40 UTC)
+- **Service Client & Boîte de Réception Tickets (`api/support.ts`, `SupportInboxView.tsx`, `DjeliaAppLayout.tsx`, `AdminDashboardView.tsx`)** :
+  - Nouvel onglet **Service Client** accessible à chaque utilisateur et onglet **Support & Tickets** dans l'Administration.
+  - Ouverture de tickets (catégorie, sujet, message, liens cliquables automatiques, pièces jointes images/audio/PDF/vidéo jusqu'à 16 Mo via `uploadAutomationMedia`), réponses bidirectionnelles, badges non-lus et fermeture/réouverture de ticket.
+  - Isolation stricte des règles WhatsApp (`getLiveAutomationRules` filtré sur `trigger_type = 'reaction'`).
+- **Panneau Délais d'Envoi IA Visible & Proposition de Style (`SimpleWhatsAppView.tsx`, `StudioView.tsx`)** :
+  - Panneau direct **Délais d’envoi IA (Paroles & Chansons)** visible en haut de l'onglet Automatisations pour chaque utilisateur (réglage emoji + délai en minutes).
+  - Proposition interactive du style IA optimisé (`Valider ce style` / `Garder mon texte`) dans `StudioView.tsx`.
 - **Déclencheurs Emoji Autonomes (Paroles `0.1 cr.` & Chanson `1 cr.`) + Extraction Style/Voix Durcie (`engine/` + `SimpleWhatsAppView.tsx`)** :
   - `engine/src/services/music.ts` : durcissement de `parseLyricsHeader` (nettoyage Markdown/emojis, préservation des styles riches à virgules, détection automatique de la ligne 2 sous le titre même sans mot-clé `Style :`, nettoyage `, Voix:`) et extraction `extractVoiceAndStyleWithLlm` partagée entre `emoji-automations.ts` et `run-turn.ts`.
   - `engine/src/db/rest.ts` & `engine/src/ingest/emoji-automations.ts` : support `debitUserCredits` avec remboursement automatique en cas d'échec (`0.1` crédit pour `generate_lyrics` / `✍️`, `1` crédit pour `produce_song` / `⭐`), en-tête `Style : ... | Voix : ...` collé juste sous le titre, et routage des règles dynamiques `generate_lyrics` / `produce_song` depuis `automation_rules`.

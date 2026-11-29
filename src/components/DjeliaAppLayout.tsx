@@ -11,7 +11,8 @@ import {
   Smartphone,
   AlertTriangle,
   CalendarClock,
-  ShieldCheck
+  ShieldCheck,
+  LifeBuoy
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import type { Order, StudioMetrics } from '../types';
@@ -20,6 +21,7 @@ import { SimpleWhatsAppView } from './SimpleWhatsAppView';
 import { AffiliationView } from './AffiliationView';
 import { StudioProfileView } from './StudioProfileView';
 import { AdminDashboardView } from './AdminDashboardView';
+import { SupportInboxView } from './SupportInboxView';
 import { PlanGate } from './PlanGate';
 import { getStudioCredits, getStudioSubscription, subscribeToBilling } from '../services/billing';
 import {
@@ -42,9 +44,10 @@ export type StudioTab =
   | 'ventes'
   | 'analyste'
   | 'pipeline'
+  | 'support'
   | 'admin';
 
-type PrimaryTab = 'revenus' | 'whatsapp' | 'affiliation' | 'academy' | 'studio_ai' | 'profile' | 'admin';
+type PrimaryTab = 'revenus' | 'whatsapp' | 'affiliation' | 'academy' | 'studio_ai' | 'profile' | 'support' | 'admin';
 
 interface DjeliaAppLayoutProps {
   initialTab?: StudioTab;
@@ -80,6 +83,7 @@ export const DjeliaAppLayout: FC<DjeliaAppLayoutProps> = ({
     if (t === 'academy') return 'academy';
     if (t === 'studio_ai') return 'studio_ai';
     if (t === 'profile') return 'profile';
+    if (t === 'support') return 'support';
     if (t === 'admin') return 'admin';
     return 'revenus';
   };
@@ -223,6 +227,7 @@ export const DjeliaAppLayout: FC<DjeliaAppLayoutProps> = ({
     { id: 'academy', label: 'Académie', icon: GraduationCap },
     { id: 'studio_ai', label: 'Studio IA', icon: Music2 },
     { id: 'profile', label: 'Crédits & Compte', icon: SlidersHorizontal },
+    { id: 'support', label: 'Service Client', icon: LifeBuoy },
     ...(isAdminUser ? [{ id: 'admin' as PrimaryTab, label: 'Administration', icon: ShieldCheck }] : []),
   ];
 
@@ -452,6 +457,7 @@ export const DjeliaAppLayout: FC<DjeliaAppLayoutProps> = ({
               onSignedOut={onReturnToHome}
             />
           )}
+          {currentTab === 'support' && <SupportInboxView mode="user" />}
           {currentTab === 'admin' && isAdminUser && <AdminDashboardView />}
           {currentTab === 'admin' && !isAdminUser && (
             <RevenusView

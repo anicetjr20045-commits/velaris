@@ -121,6 +121,9 @@ function parseInitialRoute(): { activeTab: MainTab; studioSubTab: StudioTab } {
   if (rawHash === 'profile' || rawHash === 'credits' || pathname === '/profile') {
     return { activeTab: 'studio', studioSubTab: 'profile' };
   }
+  if (rawHash === 'support' || rawHash === 'tickets' || pathname === '/support') {
+    return { activeTab: 'studio', studioSubTab: 'support' };
+  }
   if (rawHash === 'admin' || pathname === '/admin') {
     return { activeTab: 'studio', studioSubTab: 'admin' };
   }

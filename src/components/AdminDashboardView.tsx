@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '../services/supabase';
+import { SupportInboxView } from './SupportInboxView';
 
 interface AdminKpis {
   revenueTotalCfa: number;
@@ -95,7 +96,7 @@ interface AdminData {
   wahaSessions: Array<{ name: string; status: string; engine: string }>;
 }
 
-type AdminSection = 'overview' | 'members' | 'payments' | 'infra';
+type AdminSection = 'overview' | 'members' | 'payments' | 'infra' | 'support';
 
 const fmtCfa = (v: number) => `${Math.round(v).toLocaleString('fr-FR')} F`;
 const fmtDate = (iso?: string | null) =>
@@ -375,6 +376,7 @@ export const AdminDashboardView: FC = () => {
             { id: 'members', label: `Membres (${kpis.usersTotal})` },
             { id: 'payments', label: `Chariow & Retraits (${kpis.pendingPayoutsCount})` },
             { id: 'infra', label: 'WhatsApp, Mini-sites & Audit' },
+            { id: 'support', label: 'Support & Tickets' },
           ] as const
         ).map((tab) => (
           <button
@@ -393,6 +395,8 @@ export const AdminDashboardView: FC = () => {
       </div>
 
       {/* SECTION 1 : VUE D'ENSEMBLE, REVENUS, MARGES & TOP UTILISATEURS */}
+      {section === 'support' && <SupportInboxView mode="admin" />}
+
       {section === 'overview' && (
         <div className="space-y-6">
           {/* BELLE CARTE DES REVENUS GÉNÉRÉS PAR LE SITE */}

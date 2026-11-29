@@ -210,6 +210,7 @@ export async function getLiveAutomationRules(): Promise<AutomationRule[]> {
     const { data, error } = await supabase
       .from('automation_rules')
       .select('id, name, trigger_value, action_type, text_body, media_path, caption, enabled')
+      .eq('trigger_type', 'reaction')
       .order('created_at', { ascending: false })
       .limit(200);
 
