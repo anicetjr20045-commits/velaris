@@ -275,6 +275,29 @@ export const SimpleWhatsAppView: FC = () => {
     { enabled: !!user }
   );
 
+  // Configuration directe des déclencheurs Paroles IA & Chanson IA (visible pour chaque utilisateur)
+  const existingLyricsRule = dbRules.find((r) => r.kind === 'lyrics_auto');
+  const existingSongRule = dbRules.find((r) => r.kind === 'song_auto');
+  const [lyricsEmoji, setLyricsEmoji] = useState('✍️');
+  const [lyricsDelay, setLyricsDelay] = useState(0);
+  const [songEmoji, setSongEmoji] = useState('⭐');
+  const [songDelay, setSongDelay] = useState(13);
+  const [savingAutoKind, setSavingAutoKind] = useState<'lyrics_auto' | 'song_auto' | null>(null);
+
+  useEffect(() => {
+    if (existingLyricsRule) {
+      setLyricsEmoji(existingLyricsRule.emoji || '✍️');
+      setLyricsDelay(typeof existingLyricsRule.delayMinutes === 'number' ? existingLyricsRule.delayMinutes : 0);
+    }
+  }, [existingLyricsRule?.id, existingLyricsRule?.emoji, existingLyricsRule?.delayMinutes]);
+
+  useEffect(() => {
+    if (existingSongRule) {
+      setSongEmoji(existingSongRule.emoji || '⭐');
+      setSongDelay(typeof existingSongRule.delayMinutes === 'number' ? existingSongRule.delayMinutes : 13);
+    }
+  }, [existingSongRule?.id, existingSongRule?.emoji, existingSongRule?.delayMinutes]);
+
   // État local des règles prédéfinies
   const [presetRules, setPresetRules] = useState<AutomationRule[]>(() => {
     try {
@@ -423,6 +446,66 @@ export const SimpleWhatsAppView: FC = () => {
       `Test réussi : Réaction ${rule.emoji} (${t?.label || 'Emoji'}) → ${KIND_META[rule.kind ?? 'text'].label} prêt.`,
       true
     );
+  };
+
+  const handleSaveQuickAutoConfig = async (kind: 'lyrics_auto' | 'song_auto') => {
+    const isLyrics = kind === 'lyrics_auto';
+    const targetEmoji = (isLyrics ? lyricsEmoji : songEmoji).trim() || (isLyrics ? '✍️' : '⭐');
+    const targetDelay = Math.max(0, Math.round(Number(isLyrics ? lyricsDelay : songDelay) || 0));
+    const existing = isLyrics ? existingLyricsRule : existingSongRule;
+    const ruleName = isLyrics ? 'Générer Paroles & Livrer' : 'Produire Chanson & Livrer';
+
+    const clash = allRules.find(
+      (r) => r.id !== existing?.id && r.kind !== kind && r.active && sameReaction(r.emoji, targetEmoji)
+    );
+    if (clash) {
+      showToast(`L’emoji ${targetEmoji} est déjà utilisé par « ${clash.name} ».`, false);
+      return;
+    }
+
+    setSavingAutoKind(kind);
+    try {
+      const savedId = user
+        ? await saveAutomationRule({
+            id: existing?.id,
+            name: ruleName,
+            emoji: targetEmoji,
+            action: ruleName,
+            active: true,
+            kind,
+            delayMinutes: targetDelay,
+          })
+        : existing?.id || `local-${kind}`;
+
+      if (!savedId) {
+        showToast("Impossible d'enregistrer ce réglage en base.", false);
+        return;
+      }
+
+      const updatedRule: AutomationRule = {
+        id: savedId,
+        name: ruleName,
+        emoji: targetEmoji,
+        action:
+          targetDelay > 0
+            ? `Envoi programmé ${targetDelay} min après la réaction ${targetEmoji}.`
+            : `Envoi immédiat dès la réaction ${targetEmoji}.`,
+        active: true,
+        kind,
+        delayMinutes: targetDelay,
+      };
+      setDbRules((prev) =>
+        existing
+          ? prev.map((r) => (r.id === existing.id ? updatedRule : r))
+          : [updatedRule, ...prev]
+      );
+      showToast(
+        `${ruleName} enregistré (${targetEmoji} · ${targetDelay === 0 ? 'Immédiat' : `${targetDelay} min`}).`,
+        true
+      );
+    } finally {
+      setSavingAutoKind(null);
+    }
   };
 
   // Ouverture du formulaire de création / édition
@@ -1034,6 +1117,148 @@ export const SimpleWhatsAppView: FC = () => {
             <Plus className="w-3.5 h-3.5" />
             <span>Nouvelle automatisation</span>
           </button>
+        </div>
+
+        {/* Panneau direct : Production & Délais IA (Paroles & Chansons) */}
+        <div className="rounded-3xl bg-[#0D0F14] border border-white/[0.08] p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-white">
+                Délais d’envoi IA (Paroles & Chansons)
+              </h3>
+              <p className="text-xs text-[#8A90A0] mt-0.5">
+                Configurez votre emoji et le délai d’attente avant l’envoi au client sur WhatsApp.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Carte Paroles IA */}
+            <div className="rounded-2xl bg-[#06070A] border border-white/[0.06] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Wand2 className="w-4 h-4 text-[#E2BD6B]" />
+                  <span className="text-xs font-semibold text-white">Paroles IA</span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-[#E2BD6B]/15 text-[#E2BD6B] font-mono text-[10px] font-semibold">
+                  0.1 crédit / texte
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#8A90A0]">Emoji déclencheur</label>
+                  <input
+                    type="text"
+                    value={lyricsEmoji}
+                    onChange={(e) => setLyricsEmoji(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-xl bg-[#0D0F14] border border-white/[0.1] text-sm text-center text-white focus:outline-none focus:border-[#E2BD6B]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#8A90A0]">Délai (minutes)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={180}
+                    value={lyricsDelay}
+                    onChange={(e) => setLyricsDelay(Math.max(0, Number(e.target.value)))}
+                    className="w-full px-3 py-1.5 rounded-xl bg-[#0D0F14] border border-white/[0.1] text-xs font-mono font-bold text-white focus:outline-none focus:border-[#E2BD6B]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1">
+                  {[0, 5, 15].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setLyricsDelay(m)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-mono border cursor-pointer ${
+                        lyricsDelay === m
+                          ? 'bg-[#E2BD6B]/20 border-[#E2BD6B] text-[#E2BD6B] font-semibold'
+                          : 'bg-[#0D0F14] border-white/[0.06] text-[#8A90A0] hover:text-white'
+                      }`}
+                    >
+                      {m === 0 ? 'Immédiat' : `${m} min`}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={savingAutoKind === 'lyrics_auto'}
+                  onClick={() => handleSaveQuickAutoConfig('lyrics_auto')}
+                  className="px-3.5 py-1.5 rounded-full bg-white text-black text-[11px] font-semibold hover:bg-white/90 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {savingAutoKind === 'lyrics_auto' ? 'Enregistrement…' : 'Enregistrer'}
+                </button>
+              </div>
+            </div>
+
+            {/* Carte Chanson IA */}
+            <div className="rounded-2xl bg-[#06070A] border border-white/[0.06] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#E2BD6B]" />
+                  <span className="text-xs font-semibold text-white">Chanson IA</span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-[#E2BD6B]/15 text-[#E2BD6B] font-mono text-[10px] font-semibold">
+                  1 crédit / chanson
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#8A90A0]">Emoji déclencheur</label>
+                  <input
+                    type="text"
+                    value={songEmoji}
+                    onChange={(e) => setSongEmoji(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-xl bg-[#0D0F14] border border-white/[0.1] text-sm text-center text-white focus:outline-none focus:border-[#E2BD6B]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#8A90A0]">Délai (minutes)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={180}
+                    value={songDelay}
+                    onChange={(e) => setSongDelay(Math.max(0, Number(e.target.value)))}
+                    className="w-full px-3 py-1.5 rounded-xl bg-[#0D0F14] border border-white/[0.1] text-xs font-mono font-bold text-white focus:outline-none focus:border-[#E2BD6B]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1">
+                  {[0, 5, 12, 15, 20].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setSongDelay(m)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-mono border cursor-pointer ${
+                        songDelay === m
+                          ? 'bg-[#E2BD6B]/20 border-[#E2BD6B] text-[#E2BD6B] font-semibold'
+                          : 'bg-[#0D0F14] border-white/[0.06] text-[#8A90A0] hover:text-white'
+                      }`}
+                    >
+                      {m === 0 ? 'Immédiat' : `${m} min`}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={savingAutoKind === 'song_auto'}
+                  onClick={() => handleSaveQuickAutoConfig('song_auto')}
+                  className="px-3.5 py-1.5 rounded-full bg-white text-black text-[11px] font-semibold hover:bg-white/90 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {savingAutoKind === 'song_auto' ? 'Enregistrement…' : 'Enregistrer'}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Filtres par type de média */}
