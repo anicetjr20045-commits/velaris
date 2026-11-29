@@ -25,7 +25,9 @@
 ## 🎯 Statut Actuel & Point de Reprise
 
 - **Projet** : `velaris` (`/root/projets/velaris`) ➔ **Velaris Academy & Studio** (`https://app.djelia.store` & `https://velaris-dun.vercel.app`)
-- **Dernière mise à jour** : 29 Novembre 2026 (12:40 UTC)
+- **Dernière mise à jour** : 29 Novembre 2026 (22:10 UTC)
+- **Prévisualisation Affiliation & CSP Iframe (`vercel.json`)** :
+  - Ajout de `frame-src 'self' https://djelia.store https://*.djelia.store` dans la `Content-Security-Policy` de `vercel.json` (auparavant `default-src 'self'` bloquait l'iframe `https://djelia.store/?ref=...&preview=1` dans `AffiliationView.tsx`, rendant l'aperçu tout blanc). Déployé et vérifié en production sur `https://app.djelia.store`.
 - **Service Client & Boîte de Réception Tickets (`api/support.ts`, `SupportInboxView.tsx`, `DjeliaAppLayout.tsx`, `AdminDashboardView.tsx`)** :
   - Nouvel onglet **Service Client** accessible à chaque utilisateur et onglet **Support & Tickets** dans l'Administration.
   - Ouverture de tickets (catégorie, sujet, message, liens cliquables automatiques, pièces jointes images/audio/PDF/vidéo jusqu'à 16 Mo via `uploadAutomationMedia`), réponses bidirectionnelles, badges non-lus et fermeture/réouverture de ticket.
