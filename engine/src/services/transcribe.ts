@@ -154,12 +154,18 @@ export class AudioTranscriber {
       } else if (lower.includes('mp3') || lower.includes('mpeg')) {
         targetMime = 'audio/mp3';
       } else {
-        // OGG/Opus WhatsApp -> conversion MP3
+        // OGG/Opus WhatsApp -> conversion MP3 si ffmpeg disponible, sinon mime réel
         try {
           audioBuffer = await convertAudioToMp3(buffer);
           targetMime = 'audio/mp3';
         } catch (convErr) {
-          this.log?.('transcribeWithKie audio conversion error, attempting raw buffer', {
+          targetMime = lower.includes('ogg') || lower.includes('opus')
+            ? 'audio/ogg'
+            : lower.includes('mp4') || lower.includes('m4a') || lower.includes('aac')
+            ? 'audio/mp4'
+            : 'audio/ogg';
+          this.log?.('transcribeWithKie audio conversion fallback to raw buffer', {
+            targetMime,
             error: (convErr as Error).message,
           });
         }

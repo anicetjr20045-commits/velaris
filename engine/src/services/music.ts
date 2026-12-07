@@ -387,10 +387,10 @@ export function formatLyricsForSuno(raw: string): string {
       .join('\n');
   }
 
-  // 3. Dates complètes JJ/MM/AAAA ou JJ-MM-AAAA
+  // 3. Dates complètes JJ/MM/AAAA, JJ-MM-AAAA ou JJ.MM.AAAA
   text = replaceOutsideTags(
     text,
-    /\b(0?[1-9]|[12][0-9]|3[01])[\/\-](0?[1-9]|1[0-2])[\/\-](19\d\d|20\d\d)\b/g,
+    /\b(0?[1-9]|[12][0-9]|3[01])[\/\-.](0?[1-9]|1[0-2])[\/\-.](19\d\d|20\d\d)\b/g,
     (_m, d: string, m: string, y: string) => {
       const dayStr = d === '1' || d === '01' ? 'premier' : numberToFrenchWords(d);
       const monthStr = FRENCH_MONTHS[m] || m;
@@ -399,10 +399,23 @@ export function formatLyricsForSuno(raw: string): string {
     },
   );
 
-  // 4. Dates courtes JJ/MM (ex: 15/04)
+  // 3b. Dates avec année sur 2 chiffres JJ/MM/AA, JJ-MM-AA ou JJ.MM.AA (ex: 12/05/98 -> douze mai mille neuf cent quatre-vingt-dix-huit)
   text = replaceOutsideTags(
     text,
-    /\b(0?[1-9]|[12][0-9]|3[01])[\/\-](0?[1-9]|1[0-2])\b/g,
+    /\b(0?[1-9]|[12][0-9]|3[01])[\/\-.](0?[1-9]|1[0-2])[\/\-.](\d{2})\b/g,
+    (_m, d: string, m: string, y2: string) => {
+      const dayStr = d === '1' || d === '01' ? 'premier' : numberToFrenchWords(d);
+      const monthStr = FRENCH_MONTHS[m] || m;
+      const yrNum = parseInt(y2, 10);
+      const fullYear = yrNum <= 35 ? 2000 + yrNum : 1900 + yrNum;
+      return `${dayStr} ${monthStr} ${numberToFrenchWords(fullYear)}`;
+    },
+  );
+
+  // 4. Dates courtes JJ/MM, JJ-MM ou JJ.MM (ex: 15/04)
+  text = replaceOutsideTags(
+    text,
+    /\b(0?[1-9]|[12][0-9]|3[01])[\/\-.](0?[1-9]|1[0-2])\b/g,
     (_m, d: string, m: string) => {
       const dayStr = d === '1' || d === '01' ? 'premier' : numberToFrenchWords(d);
       const monthStr = FRENCH_MONTHS[m] || m;
