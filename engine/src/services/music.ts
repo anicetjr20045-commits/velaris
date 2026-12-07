@@ -73,25 +73,36 @@ export function parseLyricsHeader(raw: string): ParsedLyricsHeader {
 
   const extractVoiceFromSegment = (seg: string): { found: 'male' | 'female' | 'duo' | null; cleaned: string } => {
     let found: 'male' | 'female' | 'duo' | null = null;
-    let cleaned = seg;
-    if (/\b(?:voix|voice)?\s*[:=\-]?\s*(?:masculin(?:e)?|homme|d'homme|male)\b/i.test(seg) && /\b(?:voix\s*[:=\-]?\s*)?(?:masculin(?:e)?|homme|d'homme|male)\b/i.test(seg)) {
+    const normalizedSeg = seg.replace(/[’‘]/g, "'");
+    let cleaned = normalizedSeg;
+    if (/\b(?:voix|voice)?\s*[:=\-]?\s*(?:masculin(?:e)?|homme|d'homme|male)\b/i.test(normalizedSeg) && /\b(?:voix\s*[:=\-]?\s*)?(?:masculin(?:e)?|homme|d'homme|male)\b/i.test(normalizedSeg)) {
       found = 'male';
-      cleaned = seg.replace(/,?\s*\b(?:voix|voice)\s*[:=\-]?\s*(?:masculin(?:e)?|homme|d'homme|male)\b/gi, '')
+      cleaned = normalizedSeg.replace(/,?\s*\b(?:voix|voice)\s*[:=\-]?\s*(?:masculin(?:e)?|homme|d'homme|male)\b/gi, '')
         .replace(/,?\s*\b(?:masculin(?:e)?|homme|d'homme|male)\b/gi, '')
         .trim();
-    } else if (/\b(?:voix\s*[:=\-]?\s*)?(?:féminin(?:e)?|femme|de\s*femme|female)\b/i.test(seg)) {
+    } else if (/\b(?:voix\s*[:=\-]?\s*)?(?:f[eé]minin(?:e)?|femme|de\s*femme|female)\b/i.test(normalizedSeg)) {
       found = 'female';
-      cleaned = seg.replace(/,?\s*\b(?:voix|voice)\s*[:=\-]?\s*(?:féminin(?:e)?|femme|de\s*femme|female)\b/gi, '')
-        .replace(/,?\s*\b(?:féminin(?:e)?|femme|de\s*femme|female)\b/gi, '')
+      cleaned = normalizedSeg.replace(/,?\s*\b(?:voix|voice)\s*[:=\-]?\s*(?:f[eé]minin(?:e)?|femme|de\s*femme|female)\b/gi, '')
+        .replace(/,?\s*\b(?:f[eé]minin(?:e)?|femme|de\s*femme|female)\b/gi, '')
         .trim();
-    } else if (/\b(?:voix\s*[:=\-]?\s*)?(?:duo|duet|mixte)\b/i.test(seg)) {
+    } else if (/\b(?:voix\s*[:=\-]?\s*)?(?:duo|duet|mixte)\b/i.test(normalizedSeg)) {
       found = 'duo';
-      cleaned = seg.replace(/,?\s*\b(?:voix|voice)\s*[:=\-]?\s*(?:duo|duet|mixte)\b/gi, '')
+      cleaned = normalizedSeg.replace(/,?\s*\b(?:voix|voice)\s*[:=\-]?\s*(?:duo|duet|mixte)\b/gi, '')
         .replace(/,?\s*\b(?:duo|duet|mixte)\b/gi, '')
         .trim();
     }
     cleaned = cleaned.replace(/^[,;\s-]+|[,;\s-]+$/g, '').trim();
     return { found, cleaned };
+  };
+
+  const isConversationalSentence = (text: string): boolean => {
+    const t = text.trim();
+    if (!t) return false;
+    if (/^(?:fais|mets|met|cr[eé]e|g[eé]n[eè]re|je\s+veux|je\s+voudrais|tu\s+peux|peux[- ]tu|il\s+faut|faut|pourrais|stp|svp|merci|bonjour|salut)\b/i.test(t)) {
+      return true;
+    }
+    if (t.split(/\s+/).length > 7) return true;
+    return false;
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -135,8 +146,9 @@ export function parseLyricsHeader(raw: string): ParsedLyricsHeader {
     }
 
     // 2. Détection des métadonnées de style et de voix (jamais splitter sur la virgule pour préserver les styles riches)
-    const hasMetaKeyword = /(?:^|[|;•]|\s+-\s+)\s*(?:style|genre|rythme|tempo|voix|voice)\b/i.test(unbracketed);
-    const hasVoiceMention = /\b(?:voix\s*(?:masculine|féminine|femme|homme|d'homme|de\s*femme|duo|mixte)|voix\s*[:=\s-]|voice\s*[:=\s-]|male\s*voice|female\s*voice|chanteur|chanteuse)\b/i.test(unbracketed);
+    const normalizedForMeta = unbracketed.replace(/[’‘]/g, "'");
+    const hasMetaKeyword = /(?:^|[|;•,]|\s+-\s+)\s*(?:style|genre|rythme|tempo|voix|voice)\b/i.test(normalizedForMeta);
+    const hasVoiceMention = /\b(?:voix\s*(?:masculine|f[eé]minine|femme|homme|d'homme|de\s*femme|duo|mixte)|voix\s*[:=\s-]|voice\s*[:=\s-]|male\s*voice|female\s*voice|chanteur|chanteuse)\b/i.test(normalizedForMeta);
     const isLineUnderTitleMeta = sawTitle && !style && unbracketed.length <= 100 && !/[.!?…]$/.test(unbracketed) && lyricsLines.length === 0;
 
     if (hasMetaKeyword || hasVoiceMention || isLineUnderTitleMeta) {
@@ -145,10 +157,19 @@ export function parseLyricsHeader(raw: string): ParsedLyricsHeader {
         const s = stripHeaderDecorations(seg);
         if (!s) continue;
 
-        // Détection explicite "Voix : ..."
+        // Détection explicite "Voix : ..." (y compris si suivi de ", style ...")
         const vm = s.match(/^(?:voix|voice)\s*[:=\-]?\s*(.+)$/i);
         if (vm && vm[1]) {
-          voice = vm[1].trim();
+          const commaStyleMatch = vm[1].match(/^(.+?)\s*,\s*(?:style|genre|rythme|tempo)\s*[:=\-]?\s*(.+)$/i);
+          if (commaStyleMatch && commaStyleMatch[1] && commaStyleMatch[2]) {
+            voice = commaStyleMatch[1].trim();
+            if (!style) {
+              const { cleaned } = extractVoiceFromSegment(commaStyleMatch[2].trim());
+              if (cleaned) style = cleaned;
+            }
+          } else {
+            voice = vm[1].trim();
+          }
           continue;
         }
 
@@ -164,7 +185,7 @@ export function parseLyricsHeader(raw: string): ParsedLyricsHeader {
         // Segment sans mot-clé (ex: "RnB soul doux, voix féminine" sous le titre)
         const { found, cleaned } = extractVoiceFromSegment(s);
         if (found && !voice) voice = found;
-        if (!style && cleaned && !/^(?:titre|title)\b/i.test(cleaned) && cleaned.length >= 3) {
+        if (!style && cleaned && !/^(?:titre|title)\b/i.test(cleaned) && cleaned.length >= 3 && !isConversationalSentence(cleaned)) {
           style = cleaned;
         }
       }

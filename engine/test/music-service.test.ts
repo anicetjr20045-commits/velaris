@@ -509,6 +509,28 @@ C'est le 1er jour de bonheur !`;
     assert.ok(underTitle.lyrics.startsWith('[Intro]'));
   });
 
+  it('parseLyricsHeader gère le langage naturel (sans accent, ordre inversé, apostrophe typographique, phrase libre)', () => {
+    const noAccent = parseLyricsHeader('style doux, voix feminine\n[Couplet 1]\nBonjour maman');
+    assert.equal(noAccent.style, 'doux');
+    assert.equal(noAccent.voice, 'female');
+
+    const spaced = parseLyricsHeader('style : doux , voix feminine\n[Couplet 1]\nBonjour maman');
+    assert.equal(spaced.style, 'doux');
+    assert.equal(spaced.voice, 'female');
+
+    const inverted = parseLyricsHeader('voix feminine, style doux\n[Couplet 1]\nBonjour maman');
+    assert.equal(inverted.style, 'doux');
+    assert.equal(inverted.voice, 'female');
+
+    const noKeyword = parseLyricsHeader('doux, voix feminine\n[Couplet 1]\nBonjour maman');
+    assert.equal(noKeyword.style, 'doux');
+    assert.equal(noKeyword.voice, 'female');
+
+    const conversational = parseLyricsHeader('Fais moi ça en afrobeat doux avec une voix d’homme\n[Couplet 1]\nBonjour maman');
+    assert.equal(conversational.voice, 'male');
+    assert.equal(conversational.style, null);
+  });
+
   it('RestDb.debitUserCredits débite user_metadata.credits, journalise credit_transactions et rembourse en cas d’échec', async () => {
     const { RestDb } = await import('../src/db/rest.js');
     let storedCredits = 2.5;
