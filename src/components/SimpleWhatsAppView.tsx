@@ -117,6 +117,13 @@ const MEDIA_KINDS: KindMetadata[] = [
     icon: Sparkles,
     hint: 'Extrait automatiquement le titre, le style et la voix depuis le texte réagi, génère la chanson et la livre au client (1 crédit).',
   },
+  {
+    id: 'voice_transcribe',
+    label: 'Transcription Vocale (0.1 cr.)',
+    badge: 'Transcrire Vocal & Envoyer',
+    icon: Mic,
+    hint: 'Transcrit fidèlement le message vocal réagi et envoie le texte au numéro WhatsApp configuré (0.1 crédit).',
+  },
 ];
 
 const KIND_META = Object.fromEntries(MEDIA_KINDS.map((k) => [k.id, k])) as Record<
@@ -453,7 +460,7 @@ export const SimpleWhatsAppView: FC = () => {
       return;
     }
     showToast(
-      `Test réussi : Réaction ${rule.emoji} (${t?.label || 'Emoji'}) → ${KIND_META[rule.kind ?? 'text'].label} prêt.`,
+      `Test réussi : Réaction ${rule.emoji} (${t?.label || 'Emoji'}) → ${(KIND_META[rule.kind ?? 'text'] || KIND_META.text).label} prêt.`,
       true
     );
   };
@@ -1384,7 +1391,7 @@ export const SimpleWhatsAppView: FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredRules.map((rule) => {
             const triggerInfo = findReactionTrigger(rule.emoji);
-            const kindMeta = KIND_META[rule.kind ?? 'text'];
+            const kindMeta = KIND_META[rule.kind ?? 'text'] || KIND_META.text;
             const KindIcon = kindMeta.icon;
             const isPreset = rule.id.startsWith('preset-');
             const mediaUrl = resolveMediaUrl(rule);
