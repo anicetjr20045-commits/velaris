@@ -142,6 +142,7 @@ export async function recordAndProcess(body: unknown, source: 'webhook' | 'spool
           {
             waha: deps.waha,
             db: deps.db,
+            ...(deps.transcriber !== undefined ? { transcriber: deps.transcriber } : {}),
             ...(deps.llmProvider !== undefined ? { llmProvider: deps.llmProvider } : {}),
             ...(deps.log !== undefined ? { log: deps.log } : {}),
             ...(deps.signMedia !== undefined ? { signMedia: deps.signMedia } : {}),
@@ -166,6 +167,7 @@ export async function recordAndProcess(body: unknown, source: 'webhook' | 'spool
             {
               waha: deps.waha,
               db: deps.db,
+              ...(deps.transcriber !== undefined ? { transcriber: deps.transcriber } : {}),
               ...(deps.llmProvider !== undefined ? { llmProvider: deps.llmProvider } : {}),
               ...(deps.log !== undefined ? { log: deps.log } : {}),
               ...(deps.signMedia !== undefined ? { signMedia: deps.signMedia } : {}),

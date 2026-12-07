@@ -78,7 +78,7 @@ export interface PipelineLead {
 }
 
 /** Type de réponse envoyée par une règle (texte, vocal PTT, document/PDF, vidéo, encaissement de vente) */
-export type AutomationMediaKind = 'text' | 'voice' | 'music' | 'document' | 'video' | 'payment' | 'lyrics_auto' | 'song_auto';
+export type AutomationMediaKind = 'text' | 'voice' | 'music' | 'document' | 'video' | 'payment' | 'lyrics_auto' | 'song_auto' | 'voice_transcribe';
 
 export interface AutomationRule {
   id: string;
@@ -100,6 +100,8 @@ export interface AutomationRule {
   confirmationMessage?: string;
   /** Délai programmé en minutes avant envoi au client (pour Paroles IA et Chanson IA) */
   delayMinutes?: number;
+  /** Numéro WhatsApp cible pour l'envoi de la transcription vocale (kind === 'voice_transcribe') */
+  targetPhone?: string;
 }
 
 export interface AutomationLog {

@@ -9,9 +9,12 @@ import {
 } from '../llm/lyrics-composer.js';
 import { startBackgroundProduction, parseLyricsHeader, extractVoiceAndStyleWithLlm } from '../services/music.js';
 
+import type { AudioTranscriber } from '../services/transcribe.js';
+
 export interface EmojiAutomationContext {
   waha?: WahaClient | undefined;
   db?: Db | undefined;
+  transcriber?: AudioTranscriber | undefined;
   llmProvider?: DeepSeekProvider | undefined;
   log?: ((msg: string, meta?: Record<string, unknown>) => void) | undefined;
   signMedia?: ((path: string) => Promise<{ url: string; mimetype: string; filename: string }>) | undefined;
@@ -1267,6 +1270,121 @@ export async function handleRecordPayment(
   };
 }
 
+/**
+ * Traite la réaction de transcription vocale (transcribe_voice) :
+ * Télécharge le message vocal réagi via WAHA (ou Supabase), débite 0.1 crédit,
+ * transcrit fidèlement via AudioTranscriber, puis envoie le texte au numéro configuré.
+ */
+async function handleTranscribeVoiceAndForward(
+  ctx: EmojiAutomationContext,
+  session: string,
+  chatId: string,
+  reactedKey: string,
+  targetPhone: string,
+): Promise<{ executed: boolean; action?: string; error?: string }> {
+  const log = ctx.log ?? console.log;
+  if (!ctx.waha) return { executed: false, error: 'missing_waha_client' };
+  if (!ctx.transcriber) return { executed: false, error: 'missing_transcriber' };
+
+  const digits = String(targetPhone || '').replace(/\D/g, '');
+  if (digits.length < 8) {
+    log(`🎙️ [TRANSCRIPTION] Numéro de destination invalide ou manquant (${targetPhone})`);
+    return { executed: false, error: 'invalid_target_phone' };
+  }
+  const targetJid = `${digits}@c.us`;
+
+  try {
+    const resolved = await resolveAutomationContext(ctx, chatId, reactedKey);
+    const sourceChatId = resolved.realChatId || chatId;
+    const userId: string | undefined = resolved.userId || (await resolveSessionOwnerUserId(ctx.db, session)) || undefined;
+
+    log(`🎙️ [TRANSCRIPTION VOCALE] Recherche audio pour ${sourceChatId} (clé : ${reactedKey || 'aucune'}) -> envoi vers ${targetJid}`);
+
+    let audioBuf: Buffer | null = null;
+    let mimeType = 'audio/ogg; codecs=opus';
+    let existingTranscript: string | null = null;
+
+    // 1. Recherche directe dans WAHA avec downloadMedia=true (compatible sessions studio_* et standard)
+    if (ctx.waha.getChatMessages && ctx.waha.downloadMediaUrl) {
+      let wMsgs = await ctx.waha.getChatMessages(session, sourceChatId, 30, true).catch(() => []);
+      if (wMsgs.length === 0 && chatId !== sourceChatId) {
+        wMsgs = await ctx.waha.getChatMessages(session, chatId, 30, true).catch(() => []);
+      }
+      const targetMsg = reactedKey
+        ? findWahaMessageByKey(wMsgs, reactedKey)
+        : wMsgs.find((m) => m.hasMedia && m.media?.url && (m.media.mimetype || '').toLowerCase().includes('audio'));
+      if (targetMsg?.media?.url) {
+        mimeType = targetMsg.media.mimetype || mimeType;
+        audioBuf = await ctx.waha.downloadMediaUrl(session, targetMsg.media.url);
+      }
+    }
+
+    // 2. Repli Supabase si l'audio ou sa transcription existe déjà en base
+    if (!audioBuf && ctx.db?.queryTable && reactedKey) {
+      const dbMsgs = await ctx.db.queryTable<Array<{ media_path: string | null; media_mime: string | null; transcript: string | null }>>(
+        'messages',
+        `wa_message_key=eq.${encodeURIComponent(reactedKey)}&select=media_path,media_mime,transcript&limit=1`,
+      ).catch(() => []);
+      const row = dbMsgs?.[0];
+      if (row?.transcript && row.transcript.trim().length > 0) {
+        existingTranscript = row.transcript.trim();
+      } else if (row?.media_path && ctx.waha.downloadMediaUrl) {
+        mimeType = row.media_mime || mimeType;
+        audioBuf = await ctx.waha.downloadMediaUrl(session, row.media_path);
+      }
+    }
+
+    if (!audioBuf && !existingTranscript) {
+      log(`🎙️ [TRANSCRIPTION] Aucun média audio trouvé pour la clé ${reactedKey}`);
+      return { executed: false, error: 'audio_not_found' };
+    }
+
+    // 3. Débit de 0.1 crédit (remboursé si échec de transcription)
+    let creditRefund: (() => Promise<void>) | undefined;
+    if (userId && ctx.db?.debitUserCredits) {
+      const debit = await ctx.db.debitUserCredits(
+        userId,
+        0.1,
+        `Transcription vocale WhatsApp (${sourceChatId})`,
+        'voice_transcription',
+      );
+      if (!debit.ok) {
+        log(`🎙️ Crédit insuffisant pour ${userId} : ${debit.error}`);
+        return { executed: false, error: debit.error || 'insufficient_credits' };
+      }
+      creditRefund = debit.refund;
+    }
+
+    let transcript = existingTranscript;
+    if (!transcript && audioBuf) {
+      try {
+        transcript = await ctx.transcriber.transcribeBuffer(audioBuf, mimeType);
+      } catch (err) {
+        if (creditRefund) await creditRefund();
+        throw err;
+      }
+    }
+
+    if (!transcript || !transcript.trim()) {
+      if (creditRefund) await creditRefund();
+      log(`🎙️ [TRANSCRIPTION] Résultat vide pour ${reactedKey}`);
+      return { executed: false, error: 'empty_transcript' };
+    }
+
+    const senderDigits = sourceChatId.replace(/@(?:c\.us|lid)$/i, '');
+    const senderLabel = /^\d+$/.test(senderDigits) ? `+${senderDigits}` : sourceChatId;
+    const text = `Transcription vocale (${senderLabel}) :\n\n${transcript.trim()}`;
+
+    await ctx.waha.send(session, targetJid, { kind: 'text', text });
+    log(`✅ [TRANSCRIPTION ENVOYÉE] Vers ${targetJid} (${transcript.trim().length} car.)`);
+    return { executed: true, action: `Transcription envoyée à +${digits}` };
+  } catch (err: any) {
+    const errorMsg = err?.message || String(err);
+    log(`❌ [TRANSCRIPTION] Erreur : ${errorMsg}`);
+    return { executed: false, error: errorMsg };
+  }
+}
+
 export async function executeEmojiAutomation(
   session: string,
   chatId: string,
@@ -1412,6 +1530,20 @@ export async function executeEmojiAutomation(
         return await handleAutonomousLyricsGenerationAndDelivery(ctx, session, targetChatId, reactedKey, { delayMinutes });
       }
       return await handleConfirmAndProduceSong(ctx, session, targetChatId, reactedKey, { delayMinutes });
+    }
+
+    // Cas spécifique : Transcription fidèle d'un message vocal (0.1 cr.) et envoi vers un numéro configuré
+    if (customRule.action_type === 'transcribe_voice') {
+      let targetPhone = '';
+      if (customRule.text_body) {
+        try {
+          const parsed = JSON.parse(customRule.text_body);
+          if (parsed.targetPhone) targetPhone = String(parsed.targetPhone);
+        } catch {
+          targetPhone = customRule.text_body.trim();
+        }
+      }
+      return await handleTranscribeVoiceAndForward(ctx, session, targetChatId, reactedKey, targetPhone);
     }
 
     // Cas spécifique : Enregistrement de vente / encaissement dans le CRM

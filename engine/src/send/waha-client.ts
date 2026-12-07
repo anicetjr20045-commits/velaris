@@ -333,11 +333,13 @@ export class WahaClient {
     session: string,
     chatId: string,
     limit = 30,
-  ): Promise<Array<{ id?: string; body?: string; fromMe?: boolean; timestamp?: number; hasMedia?: boolean }>> {
+    downloadMedia = false,
+  ): Promise<Array<{ id?: string; body?: string; fromMe?: boolean; timestamp?: number; hasMedia?: boolean; media?: { url?: string; mimetype?: string } | null }>> {
     const t = this.targetFor(session);
     try {
+      const dm = downloadMedia ? '&downloadMedia=true' : '';
       const res = await this.fetchImpl(
-        `${t.baseUrl}/api/${encodeURIComponent(session)}/chats/${encodeURIComponent(chatId)}/messages?limit=${limit}`,
+        `${t.baseUrl}/api/${encodeURIComponent(session)}/chats/${encodeURIComponent(chatId)}/messages?limit=${limit}${dm}`,
         {
           method: 'GET',
           headers: { Accept: 'application/json', 'X-Api-Key': t.apiKey },
@@ -349,6 +351,31 @@ export class WahaClient {
       return Array.isArray(data) ? data : [];
     } catch {
       return [];
+    }
+  }
+
+  async downloadMediaUrl(session: string, mediaUrl: string): Promise<Buffer | null> {
+    const t = this.targetFor(session);
+    try {
+      let targetUrl = mediaUrl;
+      try {
+        const parsed = new URL(mediaUrl);
+        targetUrl = `${t.baseUrl}${parsed.pathname}${parsed.search}`;
+      } catch {
+        if (!mediaUrl.startsWith('http')) {
+          targetUrl = `${t.baseUrl}${mediaUrl.startsWith('/') ? '' : '/'}${mediaUrl}`;
+        }
+      }
+      const res = await this.fetchImpl(targetUrl, {
+        method: 'GET',
+        headers: { 'X-Api-Key': t.apiKey },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!res.ok) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      return buf.length > 0 ? buf : null;
+    } catch {
+      return null;
     }
   }
 }

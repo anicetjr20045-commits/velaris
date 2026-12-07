@@ -230,6 +230,7 @@ export async function getLiveAutomationRules(): Promise<AutomationRule[]> {
       let currency: string | undefined = undefined;
       let confirmationMessage: string | undefined = undefined;
       let delayMinutes: number | undefined = undefined;
+      let targetPhone: string | undefined = undefined;
 
       if (kind === 'payment') {
         try {
@@ -252,6 +253,13 @@ export async function getLiveAutomationRules(): Promise<AutomationRule[]> {
         } catch {
           delayMinutes = kind === 'song_auto' ? 13 : 0;
         }
+      } else if (kind === 'voice_transcribe') {
+        try {
+          const parsed = JSON.parse(r.text_body || '{}');
+          if (parsed.targetPhone) targetPhone = String(parsed.targetPhone);
+        } catch {
+          if (r.text_body) targetPhone = r.text_body.trim();
+        }
       }
 
       return {
@@ -269,6 +277,7 @@ export async function getLiveAutomationRules(): Promise<AutomationRule[]> {
         currency,
         confirmationMessage,
         delayMinutes,
+        targetPhone,
       };
     });
   } catch {
@@ -361,6 +370,7 @@ const AUDIO_EXT = /\.(mp3|wav|m4a|ogg|opus|flac|aac)$/i;
 function actionTypeToKind(actionType: string | null, mediaPath: string | null): AutomationMediaKind {
   if (actionType === 'generate_lyrics') return 'lyrics_auto';
   if (actionType === 'produce_song') return 'song_auto';
+  if (actionType === 'transcribe_voice') return 'voice_transcribe';
   if (actionType === 'record_payment') return 'payment';
   if (actionType === 'send_voice') return 'voice';
   if (actionType === 'send_media') {
@@ -430,6 +440,7 @@ export async function saveAutomationRule(rule: {
   currency?: string;
   confirmationMessage?: string;
   delayMinutes?: number;
+  targetPhone?: string;
 }): Promise<string | null> {
   const kind = rule.kind ?? 'text';
   let action_type = 'send_text';
@@ -454,6 +465,13 @@ export async function saveAutomationRule(rule: {
     caption = delay > 0
       ? `Extraction style/voix, production musicale et livraison programmée sous ${delay} min (1 crédit).`
       : 'Extraction style/voix, production musicale et livraison immédiate (1 crédit).';
+  } else if (kind === 'voice_transcribe') {
+    action_type = 'transcribe_voice';
+    const cleanTarget = (rule.targetPhone || '').trim();
+    text_body = JSON.stringify({ targetPhone: cleanTarget });
+    caption = cleanTarget
+      ? `Transcrit le vocal réagi et l'envoie vers ${cleanTarget} (0.1 crédit).`
+      : 'Transcrit le vocal réagi et l’envoie au numéro configuré (0.1 crédit).';
   } else if (kind === 'payment') {
     action_type = 'record_payment';
     text_body = JSON.stringify({

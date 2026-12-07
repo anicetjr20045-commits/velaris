@@ -707,3 +707,90 @@ test('Isolation multi-utilisateurs studio_* : ignore les presets admin et filtre
   assert.equal(resOm.executed, false);
   assert.equal(sent.length, 1);
 });
+
+test('🎙️ transcribe_voice : transcrit 2 vocaux réagis, débite 0.1 crédit chacun et envoie au numéro configuré', async () => {
+  const sent: any[] = [];
+  const debits: any[] = [];
+
+  const mockWaha: any = {
+    send: async (session: string, chatId: string, content: any) => {
+      sent.push({ session, chatId, content });
+      return { status: 'sent', waMessageId: 'wa_tr_out', waKey: 'k_tr_out' };
+    },
+    getContact: async () => ({ ok: true, id: '22650711549@c.us' }),
+    getChatMessages: async () => [
+      {
+        id: 'true_22650711549@c.us_VOICE_KEY_1',
+        hasMedia: true,
+        media: { url: 'http://waha-gows:3000/api/files/voice1.ogg', mimetype: 'audio/ogg; codecs=opus' },
+      },
+      {
+        id: 'true_22650711549@c.us_VOICE_KEY_2',
+        hasMedia: true,
+        media: { url: 'http://waha-gows:3000/api/files/voice2.ogg', mimetype: 'audio/ogg; codecs=opus' },
+      },
+    ],
+    downloadMediaUrl: async (_session: string, url: string) => {
+      if (url.includes('voice1')) return Buffer.from('audio-1');
+      if (url.includes('voice2')) return Buffer.from('audio-2');
+      return null;
+    },
+  };
+
+  const mockTranscriber: any = {
+    transcribeBuffer: async (buf: Buffer) => {
+      const s = buf.toString();
+      if (s === 'audio-1') return 'Bonjour je veux une chanson pour maman.';
+      if (s === 'audio-2') return 'Le style zouk doux avec une voix féminine.';
+      return null;
+    },
+  };
+
+  const mockDb: any = {
+    queryTable: async (table: string, filter: string) => {
+      if (table === 'wa_sessions' && filter.includes('studio_test_tr')) {
+        return [{ user_id: 'user_tr_1' }];
+      }
+      if (table === 'automation_rules') {
+        return [
+          {
+            id: 'rule_tr_1',
+            name: 'Transcrire Vocal & Envoyer',
+            trigger_value: '📝',
+            action_type: 'transcribe_voice',
+            text_body: JSON.stringify({ targetPhone: '+22605777308' }),
+            media_path: null,
+            caption: null,
+          },
+        ];
+      }
+      return [];
+    },
+    debitUserCredits: async (userId: string, amount: number, reason: string, kind: string) => {
+      debits.push({ userId, amount, reason, kind });
+      return { ok: true, newBalance: 10 - debits.length * 0.1, refund: async () => {} };
+    },
+  };
+
+  const r1 = await executeEmojiAutomation('studio_test_tr', '22650711549@c.us', '📝', 'VOICE_KEY_1', {
+    waha: mockWaha,
+    db: mockDb,
+    transcriber: mockTranscriber,
+  });
+  const r2 = await executeEmojiAutomation('studio_test_tr', '22650711549@c.us', '📝', 'VOICE_KEY_2', {
+    waha: mockWaha,
+    db: mockDb,
+    transcriber: mockTranscriber,
+  });
+
+  assert.equal(r1.executed, true);
+  assert.equal(r2.executed, true);
+  assert.equal(debits.length, 2);
+  assert.equal(debits[0].amount, 0.1);
+  assert.equal(debits[0].kind, 'voice_transcription');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].chatId, '22605777308@c.us');
+  assert.equal(sent[1].chatId, '22605777308@c.us');
+  assert.ok(sent[0].content.text.includes('Bonjour je veux une chanson pour maman.'));
+  assert.ok(sent[1].content.text.includes('Le style zouk doux avec une voix féminine.'));
+});

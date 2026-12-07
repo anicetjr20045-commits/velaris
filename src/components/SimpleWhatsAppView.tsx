@@ -275,14 +275,17 @@ export const SimpleWhatsAppView: FC = () => {
     { enabled: !!user }
   );
 
-  // Configuration directe des déclencheurs Paroles IA & Chanson IA (visible pour chaque utilisateur)
+  // Configuration directe des déclencheurs Paroles IA, Chanson IA & Transcription Vocale
   const existingLyricsRule = dbRules.find((r) => r.kind === 'lyrics_auto');
   const existingSongRule = dbRules.find((r) => r.kind === 'song_auto');
+  const existingTranscribeRule = dbRules.find((r) => r.kind === 'voice_transcribe');
   const [lyricsEmoji, setLyricsEmoji] = useState('✍️');
   const [lyricsDelay, setLyricsDelay] = useState(0);
   const [songEmoji, setSongEmoji] = useState('⭐');
   const [songDelay, setSongDelay] = useState(13);
-  const [savingAutoKind, setSavingAutoKind] = useState<'lyrics_auto' | 'song_auto' | null>(null);
+  const [transcribeEmoji, setTranscribeEmoji] = useState('📝');
+  const [transcribeTargetPhone, setTranscribeTargetPhone] = useState('');
+  const [savingAutoKind, setSavingAutoKind] = useState<'lyrics_auto' | 'song_auto' | 'voice_transcribe' | null>(null);
 
   useEffect(() => {
     if (existingLyricsRule) {
@@ -297,6 +300,13 @@ export const SimpleWhatsAppView: FC = () => {
       setSongDelay(typeof existingSongRule.delayMinutes === 'number' ? existingSongRule.delayMinutes : 13);
     }
   }, [existingSongRule?.id, existingSongRule?.emoji, existingSongRule?.delayMinutes]);
+
+  useEffect(() => {
+    if (existingTranscribeRule) {
+      setTranscribeEmoji(existingTranscribeRule.emoji || '📝');
+      setTranscribeTargetPhone(existingTranscribeRule.targetPhone || '');
+    }
+  }, [existingTranscribeRule?.id, existingTranscribeRule?.emoji, existingTranscribeRule?.targetPhone]);
 
   // État local des règles prédéfinies
   const [presetRules, setPresetRules] = useState<AutomationRule[]>(() => {
@@ -448,12 +458,24 @@ export const SimpleWhatsAppView: FC = () => {
     );
   };
 
-  const handleSaveQuickAutoConfig = async (kind: 'lyrics_auto' | 'song_auto') => {
+  const handleSaveQuickAutoConfig = async (kind: 'lyrics_auto' | 'song_auto' | 'voice_transcribe') => {
     const isLyrics = kind === 'lyrics_auto';
-    const targetEmoji = (isLyrics ? lyricsEmoji : songEmoji).trim() || (isLyrics ? '✍️' : '⭐');
+    const isTranscribe = kind === 'voice_transcribe';
+    const targetEmoji = (
+      isTranscribe ? transcribeEmoji : isLyrics ? lyricsEmoji : songEmoji
+    ).trim() || (isTranscribe ? '📝' : isLyrics ? '✍️' : '⭐');
     const targetDelay = Math.max(0, Math.round(Number(isLyrics ? lyricsDelay : songDelay) || 0));
-    const existing = isLyrics ? existingLyricsRule : existingSongRule;
-    const ruleName = isLyrics ? 'Générer Paroles & Livrer' : 'Produire Chanson & Livrer';
+    const cleanTargetPhone = transcribeTargetPhone.trim();
+    if (isTranscribe && cleanTargetPhone.replace(/\D/g, '').length < 8) {
+      showToast('Indique un numéro WhatsApp valide avec indicatif (ex: +22605777308).', false);
+      return;
+    }
+    const existing = isTranscribe ? existingTranscribeRule : isLyrics ? existingLyricsRule : existingSongRule;
+    const ruleName = isTranscribe
+      ? 'Transcrire Vocal & Envoyer'
+      : isLyrics
+      ? 'Générer Paroles & Livrer'
+      : 'Produire Chanson & Livrer';
 
     const clash = allRules.find(
       (r) => r.id !== existing?.id && r.kind !== kind && r.active && sameReaction(r.emoji, targetEmoji)
@@ -473,7 +495,7 @@ export const SimpleWhatsAppView: FC = () => {
             action: ruleName,
             active: true,
             kind,
-            delayMinutes: targetDelay,
+            ...(isTranscribe ? { targetPhone: cleanTargetPhone } : { delayMinutes: targetDelay }),
           })
         : existing?.id || `local-${kind}`;
 
@@ -486,13 +508,14 @@ export const SimpleWhatsAppView: FC = () => {
         id: savedId,
         name: ruleName,
         emoji: targetEmoji,
-        action:
-          targetDelay > 0
-            ? `Envoi programmé ${targetDelay} min après la réaction ${targetEmoji}.`
-            : `Envoi immédiat dès la réaction ${targetEmoji}.`,
+        action: isTranscribe
+          ? `Transcrit le vocal réagi (${targetEmoji}) et l'envoie vers ${cleanTargetPhone}.`
+          : targetDelay > 0
+          ? `Envoi programmé ${targetDelay} min après la réaction ${targetEmoji}.`
+          : `Envoi immédiat dès la réaction ${targetEmoji}.`,
         active: true,
         kind,
-        delayMinutes: targetDelay,
+        ...(isTranscribe ? { targetPhone: cleanTargetPhone } : { delayMinutes: targetDelay }),
       };
       setDbRules((prev) =>
         existing
@@ -500,7 +523,9 @@ export const SimpleWhatsAppView: FC = () => {
           : [updatedRule, ...prev]
       );
       showToast(
-        `${ruleName} enregistré (${targetEmoji} · ${targetDelay === 0 ? 'Immédiat' : `${targetDelay} min`}).`,
+        isTranscribe
+          ? `${ruleName} enregistré (${targetEmoji} · vers ${cleanTargetPhone}).`
+          : `${ruleName} enregistré (${targetEmoji} · ${targetDelay === 0 ? 'Immédiat' : `${targetDelay} min`}).`,
         true
       );
     } finally {
@@ -1132,7 +1157,7 @@ export const SimpleWhatsAppView: FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {/* Carte Paroles IA */}
             <div className="rounded-2xl bg-[#06070A] border border-white/[0.06] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -1255,6 +1280,55 @@ export const SimpleWhatsAppView: FC = () => {
                   className="px-3.5 py-1.5 rounded-full bg-white text-black text-[11px] font-semibold hover:bg-white/90 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {savingAutoKind === 'song_auto' ? 'Enregistrement…' : 'Enregistrer'}
+                </button>
+              </div>
+            </div>
+
+            {/* Carte Transcription Vocale */}
+            <div className="rounded-2xl bg-[#06070A] border border-white/[0.06] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Mic className="w-4 h-4 text-[#E2BD6B]" />
+                  <span className="text-xs font-semibold text-white">Transcription Vocale</span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-[#E2BD6B]/15 text-[#E2BD6B] font-mono text-[10px] font-semibold">
+                  0.1 crédit / vocal
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#8A90A0]">Emoji</label>
+                  <input
+                    type="text"
+                    value={transcribeEmoji}
+                    onChange={(e) => setTranscribeEmoji(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-[#0D0F14] border border-white/[0.1] text-sm text-center text-white focus:outline-none focus:border-[#E2BD6B]"
+                  />
+                </div>
+                <div className="col-span-2 space-y-1">
+                  <label className="block text-[11px] text-[#8A90A0]">Numéro WhatsApp cible</label>
+                  <input
+                    type="tel"
+                    placeholder="+22605777308"
+                    value={transcribeTargetPhone}
+                    onChange={(e) => setTranscribeTargetPhone(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-xl bg-[#0D0F14] border border-white/[0.1] text-xs font-mono text-white placeholder:text-white/25 focus:outline-none focus:border-[#E2BD6B]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-[#8A90A0]">
+                  Réagis sur un vocal pour recevoir le texte.
+                </span>
+                <button
+                  type="button"
+                  disabled={savingAutoKind === 'voice_transcribe'}
+                  onClick={() => handleSaveQuickAutoConfig('voice_transcribe')}
+                  className="px-3.5 py-1.5 rounded-full bg-white text-black text-[11px] font-semibold hover:bg-white/90 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {savingAutoKind === 'voice_transcribe' ? 'Enregistrement…' : 'Enregistrer'}
                 </button>
               </div>
             </div>
