@@ -289,6 +289,26 @@ export async function resolveAutomationContext(
   return result;
 }
 
+async function fetchWahaFallbackMessages(
+  ctx: EmojiAutomationContext,
+  session: string,
+  targetChatId: string,
+  rawChatId?: string,
+  limit = 30,
+): Promise<Array<{ id?: string; body?: string; fromMe?: boolean; timestamp?: number }>> {
+  if (!ctx.waha?.getChatMessages) return [];
+  let rows = await ctx.waha.getChatMessages(session, targetChatId, limit).catch(() => []);
+  if (rows.length === 0 && rawChatId && rawChatId !== targetChatId) {
+    rows = await ctx.waha.getChatMessages(session, rawChatId, limit).catch(() => []);
+  }
+  return rows;
+}
+
+function findWahaMessageByKey<T extends { id?: string }>(rows: T[], reactedKey: string): T | undefined {
+  if (!reactedKey) return undefined;
+  return rows.find((m) => m.id === reactedKey || (typeof m.id === 'string' && m.id.endsWith(`_${reactedKey}`)));
+}
+
 /**
  * Traite la réaction ✍️ : analyse les messages et vocaux transcrits, résout les rôles,
  * compose les paroles avec le style d'élite du studio et livre directement au client en 2 bulles.
@@ -322,9 +342,9 @@ async function handleAutonomousLyricsGenerationAndDelivery(
     const resolved = await resolveAutomationContext(ctx, chatId, reactedKey);
     const targetChatId = resolved.realChatId || chatId;
 
-    // 1. Trouver le contact
+    // 1. Trouver le contact et le propriétaire
     let contactId = resolved.contactId;
-    let userId = resolved.userId;
+    let userId: string | undefined = resolved.userId || (await resolveSessionOwnerUserId(ctx.db, session)) || undefined;
     if (!contactId) {
       const contacts = await ctx.db.queryTable?.<Array<{ id: string; user_id: string }>>(
         'contacts',
@@ -333,23 +353,14 @@ async function handleAutonomousLyricsGenerationAndDelivery(
       const contact = contacts?.[0];
       if (contact) {
         contactId = contact.id;
-        userId = contact.user_id;
+        if (!userId) userId = contact.user_id;
       }
     }
 
-    if (!contactId) {
-      log(`✍️ Contact introuvable pour ${targetChatId}, envoi du texte de secours`);
-      await ctx.waha.send(session, targetChatId, {
-        kind: 'text',
-        text: EMOJI_AUTOMATIONS[cleanEmoji('✍️')]?.content || 'Merci de me donner votre retour sur le texte.',
-      });
-      return { executed: true, action: 'Validation des paroles (fallback sans contact)' };
-    }
-
-    // 2. Trouver la conversation
+    // 2. Trouver la conversation (si existante en base)
     let convId = resolved.conversationId;
     let focusOrderId = resolved.focusOrderId;
-    if (!convId) {
+    if (!convId && contactId) {
       const convs = await ctx.db.queryTable?.<Array<{ id: string; user_id: string; focus_order_id: string | null }>>(
         'conversations',
         `contact_id=eq.${encodeURIComponent(contactId)}&order=created_at.desc&limit=1`,
@@ -362,48 +373,70 @@ async function handleAutonomousLyricsGenerationAndDelivery(
       }
     }
 
-    if (!convId) {
-      log(`✍️ Conversation introuvable pour contact ${contactId}`);
-      return { executed: false, error: 'conversation_not_found' };
-    }
-
-    // 3. Récupération des messages récents pour analyse du brief
-    const rawMessages = await ctx.db.queryTable?.<
-      Array<{
-        id: string;
-        direction?: string | null;
-        role?: string | null;
-        body: string | null;
-        transcript: string | null;
-        media_kind: string | null;
-        wa_message_key: string | null;
-        created_at: string;
-      }>
-    >('messages', `conversation_id=eq.${encodeURIComponent(convId)}&order=created_at.desc&limit=50`).catch(() => []);
-
-    const messages = (rawMessages || []).reverse();
-
-    // 4. Identifier l'ancre spécifique si la réaction a été posée sur un message particulier
+    // 3. Récupération des messages récents (Supabase prioritaire, repli WAHA direct pour sessions membres studio_*)
     let reactedText: string | null = null;
-    if (reactedKey) {
-      const targetMsg = messages.find((m) => m.wa_message_key === reactedKey);
-      if (targetMsg) {
-        reactedText = targetMsg.transcript || targetMsg.body || null;
+    let chatForBrief: ChatMessageForBrief[] = [];
+
+    if (convId) {
+      const rawMessages = await ctx.db.queryTable?.<
+        Array<{
+          id: string;
+          direction?: string | null;
+          role?: string | null;
+          body: string | null;
+          transcript: string | null;
+          media_kind: string | null;
+          wa_message_key: string | null;
+          created_at: string;
+        }>
+      >('messages', `conversation_id=eq.${encodeURIComponent(convId)}&order=created_at.desc&limit=50`).catch(() => []);
+
+      const messages = (rawMessages || []).reverse();
+      if (reactedKey) {
+        const targetMsg = messages.find((m) => m.wa_message_key === reactedKey);
+        if (targetMsg) {
+          reactedText = targetMsg.transcript || targetMsg.body || null;
+        }
       }
+
+      chatForBrief = messages
+        .map((m) => {
+          const isMerchant = m.direction === 'outbound' || m.role === 'merchant' || m.role === 'agent';
+          return {
+            role: isMerchant ? ('merchant' as const) : ('client' as const),
+            text: (m.transcript || m.body || '').trim(),
+            createdAt: m.created_at,
+            isVoice: m.media_kind === 'audio' || Boolean(m.transcript),
+          };
+        })
+        .filter((m) => m.text.length > 0);
     }
 
-    // 5. Préparer les messages pour l'extracteur
-    const chatForBrief: ChatMessageForBrief[] = messages
-      .map((m) => {
-        const isMerchant = m.direction === 'outbound' || m.role === 'merchant' || m.role === 'agent';
-        return {
-          role: isMerchant ? ('merchant' as const) : ('client' as const),
-          text: (m.transcript || m.body || '').trim(),
-          createdAt: m.created_at,
-          isVoice: m.media_kind === 'audio' || Boolean(m.transcript),
-        };
-      })
-      .filter((m) => m.text.length > 0);
+    if (chatForBrief.length === 0) {
+      const wahaMsgs = await fetchWahaFallbackMessages(ctx, session, targetChatId, chatId, 30);
+      const sortedWaha = [...wahaMsgs].reverse();
+      if (reactedKey && !reactedText) {
+        const wTarget = findWahaMessageByKey(sortedWaha, reactedKey);
+        if (wTarget?.body) reactedText = wTarget.body;
+      }
+      chatForBrief = sortedWaha
+        .map((m) => ({
+          role: m.fromMe ? ('merchant' as const) : ('client' as const),
+          text: String(m.body || '').trim(),
+          createdAt: m.timestamp ? new Date(m.timestamp * 1000).toISOString() : new Date().toISOString(),
+          isVoice: false,
+        }))
+        .filter((m) => m.text.length > 0);
+    }
+
+    if (chatForBrief.length === 0 && !contactId) {
+      log(`✍️ Contact et historique introuvables pour ${targetChatId}, envoi du texte de secours`);
+      await ctx.waha.send(session, targetChatId, {
+        kind: 'text',
+        text: EMOJI_AUTOMATIONS[cleanEmoji('✍️')]?.content || 'Merci de me donner votre retour sur le texte.',
+      });
+      return { executed: true, action: 'Validation des paroles (fallback sans historique)' };
+    }
 
     log(`✍️ Analyse de ${chatForBrief.length} messages (textes et vocaux transcrits)...`);
 
@@ -482,8 +515,8 @@ async function handleAutonomousLyricsGenerationAndDelivery(
         : 0;
 
       // 8. Persistance dans la commande en base de données
-      let orderId = focusOrderId;
-      if (!orderId || i > 0) {
+      let orderId = focusOrderId || null;
+      if (convId && (!orderId || i > 0)) {
         try {
           orderId = await ctx.db.rpc<string>('agent_open_order', { p_conversation: convId });
         } catch {
@@ -497,10 +530,11 @@ async function handleAutonomousLyricsGenerationAndDelivery(
         const t2Iso = new Date(baseMs + 2_000).toISOString();
         const h1 = createHash('sha256').update(lyricsMessage).digest('hex').slice(0, 16);
         const h2 = createHash('sha256').update(validationMessage).digest('hex').slice(0, 16);
+        const idempBase = convId || targetChatId;
 
         await ctx.db.rpc('agent_enqueue_outbox', {
           p_user: userId,
-          p_conversation: convId,
+          p_conversation: convId || null,
           p_order: orderId || null,
           p_turn: null,
           p_origin: 'delivery',
@@ -513,7 +547,7 @@ async function handleAutonomousLyricsGenerationAndDelivery(
           p_media_path: null,
           p_caption: null,
           p_body_hash: h1,
-          p_idempotency_key: `lyrics_auto_1_${convId}_${reactedKey || baseMs}_${i}`,
+          p_idempotency_key: `lyrics_auto_1_${idempBase}_${reactedKey || baseMs}_${i}`,
           p_lock_token: 0,
           p_status: 'pending',
           p_not_before: t1Iso,
@@ -521,7 +555,7 @@ async function handleAutonomousLyricsGenerationAndDelivery(
 
         await ctx.db.rpc('agent_enqueue_outbox', {
           p_user: userId,
-          p_conversation: convId,
+          p_conversation: convId || null,
           p_order: orderId || null,
           p_turn: null,
           p_origin: 'delivery',
@@ -534,7 +568,7 @@ async function handleAutonomousLyricsGenerationAndDelivery(
           p_media_path: null,
           p_caption: null,
           p_body_hash: h2,
-          p_idempotency_key: `lyrics_auto_2_${convId}_${reactedKey || baseMs}_${i}`,
+          p_idempotency_key: `lyrics_auto_2_${idempBase}_${reactedKey || baseMs}_${i}`,
           p_lock_token: 0,
           p_status: 'pending',
           p_not_before: t2Iso,
@@ -742,9 +776,9 @@ async function handleConfirmAndProduceSong(
     const resolved = await resolveAutomationContext(ctx, chatId, reactedKey);
     const targetChatId = resolved.realChatId || chatId;
 
-    // 1. Trouver le contact
+    // 1. Trouver le contact et le propriétaire
     let contactId = resolved.contactId;
-    let userId = resolved.userId;
+    let userId: string | undefined = resolved.userId || (await resolveSessionOwnerUserId(ctx.db, session)) || undefined;
     if (!contactId) {
       const contacts = await ctx.db.queryTable?.<Array<{ id: string; user_id: string }>>(
         'contacts',
@@ -753,19 +787,14 @@ async function handleConfirmAndProduceSong(
       const contact = contacts?.[0];
       if (contact) {
         contactId = contact.id;
-        userId = contact.user_id;
+        if (!userId) userId = contact.user_id;
       }
     }
 
-    if (!contactId) {
-      log(`⭐ Contact introuvable pour ${targetChatId}`);
-      return { executed: false, error: 'contact_not_found' };
-    }
-
-    // 2. Trouver la conversation
+    // 2. Trouver la conversation (si existante en base)
     let convId = resolved.conversationId;
     let focusOrderId = resolved.focusOrderId;
-    if (!convId) {
+    if (!convId && contactId) {
       const convs = await ctx.db.queryTable?.<Array<{ id: string; user_id: string; focus_order_id: string | null }>>(
         'conversations',
         `contact_id=eq.${encodeURIComponent(contactId)}&order=created_at.desc&limit=1`,
@@ -778,16 +807,12 @@ async function handleConfirmAndProduceSong(
       }
     }
 
-    if (!convId) {
-      log(`⭐ Conversation introuvable pour ${targetChatId}`);
-      return { executed: false, error: 'conversation_not_found' };
-    }
-
-    // 3. Récupérer le message réagi (ou chercher un message de paroles récent)
+    // 3. Récupérer le message réagi (Supabase prioritaire, puis repli WAHA direct pour sessions studio_*)
     let lyrics: string | null = null;
     let reactedId: string | null = null;
+    let wahaMsgsCache: Array<{ id?: string; body?: string; fromMe?: boolean; timestamp?: number }> | null = null;
 
-    if (reactedKey) {
+    if (convId && reactedKey) {
       const msgRows = await ctx.db.queryTable?.<Array<{ id: string; body: string | null; transcript: string | null }>>(
         'messages',
         `wa_message_key=eq.${encodeURIComponent(reactedKey)}&select=id,body,transcript&limit=1`,
@@ -798,8 +823,7 @@ async function handleConfirmAndProduceSong(
       }
     }
 
-    // Si pas de message ciblé ou corps trop court, chercher le dernier message contenant des paroles
-    if (!lyrics || lyrics.length < 50) {
+    if (convId && (!lyrics || lyrics.length < 50)) {
       const recentMsgs = await ctx.db.queryTable?.<Array<{ id: string; body: string | null; transcript: string | null }>>(
         'messages',
         `conversation_id=eq.${encodeURIComponent(convId)}&order=created_at.desc&limit=15&select=id,body,transcript`,
@@ -814,6 +838,25 @@ async function handleConfirmAndProduceSong(
       if (candidate) {
         lyrics = candidate.transcript || candidate.body || null;
         reactedId = candidate.id;
+      }
+    }
+
+    if (!lyrics || lyrics.length < 50) {
+      wahaMsgsCache = await fetchWahaFallbackMessages(ctx, session, targetChatId, chatId, 30);
+      const wTarget = findWahaMessageByKey(wahaMsgsCache, reactedKey);
+      if (wTarget?.body && wTarget.body.trim().length > 0) {
+        lyrics = wTarget.body.trim();
+      } else {
+        const wCandidate = wahaMsgsCache.find((m) => {
+          const text = String(m.body || '').trim();
+          return (
+            text.length > 50 &&
+            (/couplet|refrain|verse|chorus|\[intro\]/i.test(text) || text.split('\n').length >= 4)
+          );
+        });
+        if (wCandidate?.body) {
+          lyrics = wCandidate.body.trim();
+        }
       }
     }
 
@@ -853,13 +896,25 @@ async function handleConfirmAndProduceSong(
         }
       }
 
-      const recentMsgs = await ctx.db.queryTable?.<Array<{ body: string | null; transcript: string | null; direction: string }>>(
-        'messages',
-        `conversation_id=eq.${encodeURIComponent(convId)}&order=created_at.desc&limit=25&select=body,transcript,direction`,
-      ).catch(() => []);
+      const recentTexts: string[] = [];
+      if (convId) {
+        const recentMsgs = await ctx.db.queryTable?.<Array<{ body: string | null; transcript: string | null; direction: string }>>(
+          'messages',
+          `conversation_id=eq.${encodeURIComponent(convId)}&order=created_at.desc&limit=25&select=body,transcript,direction`,
+        ).catch(() => []);
+        for (const m of (recentMsgs || [])) {
+          const t = (m.transcript || m.body || '').trim();
+          if (t) recentTexts.push(t);
+        }
+      } else {
+        const wMsgs = wahaMsgsCache ?? (await fetchWahaFallbackMessages(ctx, session, targetChatId, chatId, 25));
+        for (const m of wMsgs) {
+          const t = String(m.body || '').trim();
+          if (t) recentTexts.push(t);
+        }
+      }
 
-      for (const m of (recentMsgs || [])) {
-        const text = (m.transcript || m.body || '').trim();
+      for (const text of recentTexts) {
         if (!text) continue;
 
         if (!voice) {
@@ -904,16 +959,16 @@ async function handleConfirmAndProduceSong(
       }
     }
 
-    // 5. Trouver ou créer la commande cible
-    let orderId = focusOrderId;
-    if (!orderId) {
+    // 5. Trouver ou créer la commande cible (si conversation en base)
+    let orderId = focusOrderId || null;
+    if (convId && !orderId) {
       const openOrders = await ctx.db.queryTable?.<Array<{ id: string }>>(
         'orders',
         `conversation_id=eq.${encodeURIComponent(convId)}&stage=not.in.(delivered,closed,cancelled)&order=created_at.desc&limit=1`,
       ).catch(() => []);
       orderId = openOrders?.[0]?.id || null;
     }
-    if (!orderId) {
+    if (convId && !orderId) {
       try {
         orderId = await ctx.db.rpc<string>('agent_open_order', { p_conversation: convId });
       } catch {
@@ -954,13 +1009,13 @@ async function handleConfirmAndProduceSong(
       songCreditRefund = debit.refund;
     }
 
-    // 6. Lancer la production en arrière-plan (génération Kie + polling + enfilage différé 12-15m)
+    // 6. Lancer la production en arrière-plan (génération Kie + polling + enfilage différé)
     void startBackgroundProduction({
       apiKey,
       db: ctx.db,
-      orderId: orderId || convId,
+      orderId: orderId || null,
       userId: userId || '',
-      conversationId: convId,
+      conversationId: convId || null,
       sessionName: session,
       chatId: targetChatId,
       title,

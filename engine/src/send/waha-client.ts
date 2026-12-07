@@ -303,6 +303,19 @@ export class WahaClient {
   async getContact(session: string, contactId: string): Promise<{ ok: boolean; id?: string | undefined; number?: string | undefined; pushname?: string | undefined } | null> {
     const t = this.targetFor(session);
     try {
+      if (contactId.endsWith('@lid')) {
+        const lidRes = await this.fetchImpl(`${t.baseUrl}/api/${encodeURIComponent(session)}/lids/${encodeURIComponent(contactId)}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json', 'X-Api-Key': t.apiKey },
+          signal: AbortSignal.timeout(this.timeoutMs),
+        }).catch(() => null);
+        if (lidRes?.ok) {
+          const lidData = (await lidRes.json()) as { lid?: string; pn?: string };
+          if (lidData?.pn && lidData.pn.endsWith('@c.us')) {
+            return { ok: true, id: lidData.pn, number: lidData.pn.replace(/@c\.us$/, '') };
+          }
+        }
+      }
       const res = await this.fetchImpl(`${t.baseUrl}/api/contacts?contactId=${encodeURIComponent(contactId)}&session=${encodeURIComponent(session)}`, {
         method: 'GET',
         headers: { Accept: 'application/json', 'X-Api-Key': t.apiKey },
@@ -313,6 +326,29 @@ export class WahaClient {
       return { ok: true, id: data.id, number: data.number, pushname: data.pushname };
     } catch {
       return null;
+    }
+  }
+
+  async getChatMessages(
+    session: string,
+    chatId: string,
+    limit = 30,
+  ): Promise<Array<{ id?: string; body?: string; fromMe?: boolean; timestamp?: number; hasMedia?: boolean }>> {
+    const t = this.targetFor(session);
+    try {
+      const res = await this.fetchImpl(
+        `${t.baseUrl}/api/${encodeURIComponent(session)}/chats/${encodeURIComponent(chatId)}/messages?limit=${limit}`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json', 'X-Api-Key': t.apiKey },
+          signal: AbortSignal.timeout(this.timeoutMs),
+        },
+      );
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
     }
   }
 }

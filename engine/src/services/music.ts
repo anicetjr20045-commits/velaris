@@ -775,9 +775,9 @@ export async function pollKieSongStatus(
 export interface BackgroundProductionOpts {
   apiKey: string;
   db: Db;
-  orderId: string;
+  orderId?: string | null | undefined;
   userId: string;
-  conversationId: string;
+  conversationId?: string | null | undefined;
   sessionName: string;
   chatId: string;
   title: string;
@@ -874,29 +874,31 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
         });
 
         // A. Avancer la commande vers delivered (avec autorité marchande issue de la réaction ⭐)
-        const currentOrders = await db.queryTable?.<Array<{ version: number; stage: string }>>(
-          'orders',
-          `id=eq.${orderId}&select=version,stage&limit=1`,
-        ).catch(() => []);
-        const curOrder = currentOrders?.[0];
-        if (curOrder) {
-          await db.rpc('agent_transition_order', {
-            p_order: orderId,
-            p_expected_version: curOrder.version,
-            p_track: 'creative',
-            p_event: 'delivery_sent',
-            p_actor: 'merchant',
-            p_turn: null,
-            p_data: {
-              via: 'kie_music_completion',
-              taskId,
-              audioUrl: primaryAudioUrl,
-              audioUrls,
-              scheduledDelivery: scheduledIso,
-              delayMinutes: Math.round(delayMinutes * 10) / 10,
-            },
-            p_inferred: false,
-          }).catch(() => undefined);
+        if (orderId) {
+          const currentOrders = await db.queryTable?.<Array<{ version: number; stage: string }>>(
+            'orders',
+            `id=eq.${orderId}&select=version,stage&limit=1`,
+          ).catch(() => []);
+          const curOrder = currentOrders?.[0];
+          if (curOrder) {
+            await db.rpc('agent_transition_order', {
+              p_order: orderId,
+              p_expected_version: curOrder.version,
+              p_track: 'creative',
+              p_event: 'delivery_sent',
+              p_actor: 'merchant',
+              p_turn: null,
+              p_data: {
+                via: 'kie_music_completion',
+                taskId,
+                audioUrl: primaryAudioUrl,
+                audioUrls,
+                scheduledDelivery: scheduledIso,
+                delayMinutes: Math.round(delayMinutes * 10) / 10,
+              },
+              p_inferred: false,
+            }).catch(() => undefined);
+          }
         }
 
         // B. Livraison sur WhatsApp au client si la session n'est pas protégée
@@ -905,8 +907,8 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
           return;
         }
 
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId);
-        if (isUuid && db.updateRows) {
+        const isUuid = Boolean(orderId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId));
+        if (isUuid && orderId && db.updateRows) {
           await db.updateRows('orders', `id=eq.${orderId}`, {
             song_generation_id: taskId,
           }).catch(() => undefined);
@@ -916,12 +918,13 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
         const announcementText = isDual ? 'Vos chansons' : 'Votre chanson';
 
         const textHash = createHash('sha256').update(announcementText).digest('hex');
+        const idempPrefix = orderId || chatId;
 
         // 1. Message texte officiel d'annonce (programmé pour H + 12-15 min)
         await db.rpc('agent_enqueue_outbox', {
           p_user: userId,
-          p_conversation: conversationId,
-          p_order: orderId,
+          p_conversation: conversationId || null,
+          p_order: orderId || null,
           p_turn: null,
           p_origin: 'delivery',
           p_kind: 'text',
@@ -933,7 +936,7 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
           p_media_path: null,
           p_caption: null,
           p_body_hash: textHash,
-          p_idempotency_key: `song_delivery_text_${orderId}_${taskId}`,
+          p_idempotency_key: `song_delivery_text_${idempPrefix}_${taskId}`,
           p_lock_token: 0,
           p_status: 'pending',
           p_not_before: scheduledIso,
@@ -945,8 +948,8 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
         const v1Hash = createHash('sha256').update(v1Caption).digest('hex');
         await db.rpc('agent_enqueue_outbox', {
           p_user: userId,
-          p_conversation: conversationId,
-          p_order: orderId,
+          p_conversation: conversationId || null,
+          p_order: orderId || null,
           p_turn: null,
           p_origin: 'delivery',
           p_kind: 'file',
@@ -958,7 +961,7 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
           p_media_path: audioUrls[0],
           p_caption: v1Caption,
           p_body_hash: v1Hash,
-          p_idempotency_key: `song_delivery_audio_v1_${orderId}_${taskId}`,
+          p_idempotency_key: `song_delivery_audio_v1_${idempPrefix}_${taskId}`,
           p_lock_token: 0,
           p_status: 'pending',
           p_not_before: v1Iso,
@@ -971,8 +974,8 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
           const v2Hash = createHash('sha256').update(v2Caption).digest('hex');
           await db.rpc('agent_enqueue_outbox', {
             p_user: userId,
-            p_conversation: conversationId,
-            p_order: orderId,
+            p_conversation: conversationId || null,
+            p_order: orderId || null,
             p_turn: null,
             p_origin: 'delivery',
             p_kind: 'file',
@@ -984,7 +987,7 @@ export async function startBackgroundProduction(opts: BackgroundProductionOpts):
             p_media_path: audioUrls[1],
             p_caption: v2Caption,
             p_body_hash: v2Hash,
-            p_idempotency_key: `song_delivery_audio_v2_${orderId}_${taskId}`,
+            p_idempotency_key: `song_delivery_audio_v2_${idempPrefix}_${taskId}`,
             p_lock_token: 0,
             p_status: 'pending',
             p_not_before: v2Iso,
