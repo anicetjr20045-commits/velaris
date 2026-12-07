@@ -439,7 +439,25 @@ export function formatLyricsForSuno(raw: string): string {
     },
   );
 
-  // 8. Numéros à 4 chiffres (5506 -> cinquante-cinq, zéro six ; 2837 -> vingt-huit, trente-sept ; 0510 -> zéro cinq, dix)
+  // 8. Pourcentages, devises et ordinaux (avant la découpe 4 chiffres pour ne pas casser "1200 FCFA" ou "3000 €")
+  text = replaceOutsideTags(text, /\b(\d+)\s*%/g, (_m, d: string) => `${numberToFrenchWords(d)} pour cent`);
+  text = replaceOutsideTags(text, /\b(\d+)\s*€/g, (_m, d: string) => `${numberToFrenchWords(d)} euros`);
+  text = replaceOutsideTags(
+    text,
+    /\b(\d+)\s*(?:FCFA|F\s*CFA)\b/gi,
+    (_m, d: string) => `${numberToFrenchWords(d)} francs CFA`,
+  );
+
+  // 9. Ordinaux (1er, 1ère, 2ème...)
+  text = replaceOutsideTags(text, /\b1(?:er|ère)\b/gi, (m: string) =>
+    m.toLowerCase().includes('ère') ? 'première' : 'premier',
+  );
+  text = replaceOutsideTags(text, /\b(\d+)(?:ème|eme|e)\b/gi, (_m, d: string) => {
+    const w = numberToFrenchWords(d);
+    return w.endsWith('e') ? `${w.slice(0, -1)}ième` : `${w}ième`;
+  });
+
+  // 10. Numéros à 4 chiffres (5506 -> cinquante-cinq, zéro six ; 2837 -> vingt-huit, trente-sept ; 0510 -> zéro cinq, dix)
   // Ne pas transformer les années précédées de prépositions temporelles (en 2024, depuis 1995)
   text = replaceOutsideTags(
     text,
@@ -451,24 +469,6 @@ export function formatLyricsForSuno(raw: string): string {
       }
       return `${twoDigitsToFrench(p1, true)}, ${twoDigitsToFrench(p2, true)}`;
     },
-  );
-
-  // 8. Ordinaux (1er, 1ère, 2ème...)
-  text = replaceOutsideTags(text, /\b1(?:er|ère)\b/gi, (m: string) =>
-    m.toLowerCase().includes('ère') ? 'première' : 'premier',
-  );
-  text = replaceOutsideTags(text, /\b(\d+)(?:ème|eme|e)\b/gi, (_m, d: string) => {
-    const w = numberToFrenchWords(d);
-    return w.endsWith('e') ? `${w.slice(0, -1)}ième` : `${w}ième`;
-  });
-
-  // 9. Pourcentages et devises
-  text = replaceOutsideTags(text, /\b(\d+)\s*%/g, (_m, d: string) => `${numberToFrenchWords(d)} pour cent`);
-  text = replaceOutsideTags(text, /\b(\d+)\s*€/g, (_m, d: string) => `${numberToFrenchWords(d)} euros`);
-  text = replaceOutsideTags(
-    text,
-    /\b(\d+)\s*(?:FCFA|F\s*CFA)\b/gi,
-    (_m, d: string) => `${numberToFrenchWords(d)} francs CFA`,
   );
 
   // 10. Chiffres isolés restants (ex: 20 ans -> vingt ans)
