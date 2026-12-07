@@ -672,40 +672,49 @@ export async function generateKieSong(
   const fullStyle = stripEmojis(optimizeSunoStylePrompt(input.style, input.voice));
   const title = stripEmojis(input.title || 'Chanson personnalisée').slice(0, 80);
 
-  try {
-    const res = await fetchImpl(`${KIE_API_BASE_URL}/generate`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        prompt: lyrics,
-        style: fullStyle,
-        title,
-        customMode: true,
-        instrumental: false,
-        model: 'V6',
-        callBackUrl: 'https://waha.velarisagent.life/api/suno-callback',
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetchImpl(`${KIE_API_BASE_URL}/generate`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          prompt: lyrics,
+          style: fullStyle,
+          title,
+          customMode: true,
+          instrumental: false,
+          model: 'V6',
+          callBackUrl: 'https://waha.velarisagent.life/api/suno-callback',
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
 
-    const json = (await res.json().catch(() => null)) as {
-      code?: number;
-      msg?: string;
-      data?: { taskId?: string };
-    } | null;
+      const json = (await res.json().catch(() => null)) as {
+        code?: number;
+        msg?: string;
+        data?: { taskId?: string };
+      } | null;
 
-    if (!res.ok || !json || json.code !== 200 || !json.data?.taskId) {
-      const errMsg = json?.msg || `HTTP ${res.status}`;
-      return { success: false, error: `Kie generate failed: ${errMsg}` };
+      if (!res.ok || !json || json.code !== 200 || !json.data?.taskId) {
+        const errMsg = json?.msg || `HTTP ${res.status}`;
+        return { success: false, error: `Kie generate failed: ${errMsg}` };
+      }
+
+      return { success: true, taskId: String(json.data.taskId) };
+    } catch (err) {
+      const e = err as Error & { cause?: unknown };
+      const detail = e.cause ? `${e.message} (${String((e.cause as any)?.code || (e.cause as any)?.message || e.cause)})` : e.message;
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      return { success: false, error: detail };
     }
-
-    return { success: true, taskId: String(json.data.taskId) };
-  } catch (err) {
-    return { success: false, error: (err as Error).message };
   }
+  return { success: false, error: 'Kie generate failed: unknown' };
 }
 
 /**
