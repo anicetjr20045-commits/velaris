@@ -299,11 +299,13 @@ export const RevenusView: FC<RevenusViewProps> = ({
 
   useEffect(() => {
     if (!reportCacheKey) return;
+    let cachedAnalyzedAt = '';
     try {
       const raw = localStorage.getItem(reportCacheKey);
       if (raw) {
-        setAiReport(JSON.parse(raw) as AiBusinessReport);
-        return;
+        const parsed = JSON.parse(raw) as AiBusinessReport;
+        cachedAnalyzedAt = String(parsed?.analyzedAt || '');
+        setAiReport(parsed);
       }
     } catch {}
     let cancelled = false;
@@ -318,6 +320,10 @@ export const RevenusView: FC<RevenusViewProps> = ({
         if (!cancelled && json?.ok && json.report) {
           setAiReport(json.report);
           try { localStorage.setItem(reportCacheKey, JSON.stringify(json.report)); } catch {}
+          if (json.report.analyzedAt && json.report.analyzedAt !== cachedAnalyzedAt) {
+            const freshOrders = await getLiveOrders();
+            if (!cancelled && freshOrders.length > 0) setLiveSyncedOrders(freshOrders);
+          }
         }
       } catch {}
     })();

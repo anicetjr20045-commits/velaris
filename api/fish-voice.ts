@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { debitUserCredits } from './_credits.js';
+import handleStudioAiBuilder from './_studio-ai-builder.js';
 
 function getFishApiKey(): string {
   let key = process.env.FISH_API_KEY || process.env.VITE_FISH_API_KEY || '';
@@ -31,6 +32,10 @@ export default async function handler(req: any, res: any) {
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
+  }
+
+  if (req.query?.mode === 'ai-builder' || req.body?.mode === 'ai-builder') {
+    return handleStudioAiBuilder(req, res);
   }
 
   if (req.method !== 'POST') {

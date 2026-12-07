@@ -3,14 +3,17 @@ import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import { debitUserCredits } from './_credits.js';
 
+export const config = { maxDuration: 60 };
+
 function getEnvConfig() {
   let supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
   let supabaseSecretKey = process.env.SUPABASE_SECRET_KEY || '';
   let kieApiKey = process.env.KIE_API_KEY || '';
+  let falKey = process.env.FAL_KEY || process.env.VITE_FAL_KEY || '';
   let wahaGowsUrl = (process.env.WAHA_GOWS_URL || 'https://waha2.162.35.113.220.sslip.io').replace(/\/+$/, '');
   let wahaGowsKey = process.env.WAHA_GOWS_API_KEY || '';
 
-  if (!supabaseSecretKey || !kieApiKey) {
+  if (!supabaseSecretKey || !falKey || !kieApiKey) {
     try {
       const envPath = path.resolve(process.cwd(), '.env.local');
       if (fs.existsSync(envPath)) {
@@ -21,6 +24,7 @@ function getEnvConfig() {
             const v = m[2].trim();
             if (k === 'SUPABASE_SECRET_KEY' && !supabaseSecretKey) supabaseSecretKey = v;
             if (k === 'KIE_API_KEY' && !kieApiKey) kieApiKey = v;
+            if ((k === 'FAL_KEY' || k === 'VITE_FAL_KEY') && !falKey) falKey = v;
             if (k === 'WAHA_GOWS_URL' && v) wahaGowsUrl = v.replace(/\/+$/, '');
             if (k === 'WAHA_GOWS_API_KEY' && v) wahaGowsKey = v;
           }
@@ -28,7 +32,7 @@ function getEnvConfig() {
       }
     } catch {}
   }
-  return { supabaseUrl, supabaseSecretKey, kieApiKey, wahaGowsUrl, wahaGowsKey };
+  return { supabaseUrl, supabaseSecretKey, kieApiKey, falKey, wahaGowsUrl, wahaGowsKey };
 }
 
 function detectCountryFromPhone(raw?: string): string {
@@ -172,7 +176,30 @@ interface WahaChatDigest {
   lastTimestamp: number;
   dateIso: string;
   dayKey: string;
-  messages: Array<{ fromMe: boolean; at: string; body: string }>;
+  messages: Array<{ fromMe: boolean; at: string; body: string; mediaUrl?: string }>;
+}
+
+async function fetchWahaImageDataUrl(rawUrl: string, wahaUrl: string, wahaKey: string): Promise<string | null> {
+  if (!rawUrl) return null;
+  try {
+    const resolved = rawUrl.startsWith('http') ? rawUrl : `${wahaUrl}${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(resolved, {
+      headers: wahaKey ? { 'X-Api-Key': wahaKey } : undefined,
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const cType = String(res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+    if (!cType.startsWith('image/')) return null;
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength < 500 || ab.byteLength > 1_500_000) return null;
+    const b64 = Buffer.from(ab).toString('base64');
+    return `data:${cType};base64,${b64}`;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchLiveWhatsAppChats(
@@ -182,25 +209,39 @@ async function fetchLiveWhatsAppChats(
   cutoffUnixSec: number,
 ): Promise<WahaChatDigest[]> {
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 9000);
-    const res = await fetch(`${wahaUrl}/api/${encodeURIComponent(sessionName)}/chats/overview?limit=45`, {
-      headers: { 'X-Api-Key': wahaKey },
-      signal: ctrl.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) return [];
-    const list = (await res.json()) as any[];
-    if (!Array.isArray(list)) return [];
+    const fetchList = async (pathSuffix: string, timeoutMs: number): Promise<any[] | null> => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetch(`${wahaUrl}/api/${encodeURIComponent(sessionName)}/${pathSuffix}`, {
+          headers: { 'X-Api-Key': wahaKey },
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (!res.ok) return null;
+        const json = await res.json();
+        return Array.isArray(json) ? json : null;
+      } catch {
+        clearTimeout(timer);
+        return null;
+      }
+    };
+
+    // /chats est léger et stable sur GOWS (évite le crash gRPC de chats/overview?limit>=45)
+    let list = await fetchList('chats?limit=50&sortBy=conversationTimestamp&sortOrder=desc', 15000);
+    if (!list) {
+      list = await fetchList('chats/overview?limit=20', 12000);
+    }
+    if (!list) return [];
 
     const recent = list
       .filter((c) => {
         const id = String(c?.id || '');
         if (!id || id.endsWith('@g.us') || id === 'status@broadcast') return false;
-        const ts = Number(c?.lastMessage?.timestamp || c?.timestamp || 0);
+        const ts = Number(c?.conversationTimestamp || c?.lastMessage?.timestamp || c?.timestamp || 0);
         return ts >= cutoffUnixSec;
       })
-      .slice(0, 30);
+      .slice(0, 45);
 
     const digests: Array<WahaChatDigest | null> = [];
     for (let i = 0; i < recent.length; i += 5) {
@@ -208,7 +249,7 @@ async function fetchLiveWhatsAppChats(
       const batchResults = await Promise.all(
         batch.map(async (c): Promise<WahaChatDigest | null> => {
           const chatId = String(c.id);
-          const ts = Number(c?.lastMessage?.timestamp || c?.timestamp || 0);
+          const ts = Number(c?.conversationTimestamp || c?.lastMessage?.timestamp || c?.timestamp || 0);
           const info = c?.lastMessage?._data?.Info;
           const altJid = [info?.RecipientAlt, info?.SenderAlt]
             .map((v: any) => String(v || ''))
@@ -217,7 +258,7 @@ async function fetchLiveWhatsAppChats(
           const digits = rawPhoneSource.replace(/@.*$/, '').replace(/\D/g, '');
           const phone = digits.length >= 8 ? `+${digits}` : '';
           const name = String(c?.name || phone || 'Client WhatsApp').trim();
-          let msgs: Array<{ fromMe: boolean; at: string; body: string }> = [];
+          let msgs: Array<{ fromMe: boolean; at: string; body: string; mediaUrl?: string }> = [];
 
           try {
             const mCtrl = new AbortController();
@@ -244,10 +285,12 @@ async function fetchLiveWhatsAppChats(
                       else mediaTag = '[MEDIA]';
                     }
                     const combined = [mediaTag, text].filter(Boolean).join(' ').trim();
+                    const rawMediaUrl = mediaType === 'image' ? String(m?.media?.url || m?.mediaUrl || '').trim() : '';
                     return {
                       fromMe: Boolean(m?.fromMe),
                       at: new Date((Number(m?.timestamp) || ts) * 1000).toISOString(),
                       body: combined,
+                      ...(rawMediaUrl ? { mediaUrl: rawMediaUrl } : {}),
                     };
                   })
                   .filter((m) => m.body.length > 0)
@@ -293,32 +336,77 @@ async function fetchLiveWhatsAppChats(
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-cron-secret');
 
   if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ ok: false, error: 'method_not_allowed' });
   }
 
-  const { supabaseUrl, supabaseSecretKey, kieApiKey, wahaGowsUrl, wahaGowsKey } = getEnvConfig();
+  const envCfg = getEnvConfig();
+  const { supabaseUrl, supabaseSecretKey, wahaGowsKey } = envCfg;
   if (!supabaseSecretKey) {
     return res.status(500).json({ ok: false, error: 'server_not_configured' });
+  }
+
+  const admin = createClient(supabaseUrl, supabaseSecretKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const cronHeader = String(req.headers['x-cron-secret'] || '').trim();
+  const isCronReq = req.method === 'POST' && Boolean(wahaGowsKey && cronHeader && cronHeader === wahaGowsKey);
+
+  if (isCronReq) {
+    const bodyCron = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+    const targetIds = new Set<string>(['5756a961-04ce-467d-be49-311ccff6bad9']);
+    if (typeof bodyCron.userId === 'string' && bodyCron.userId) {
+      targetIds.clear();
+      targetIds.add(bodyCron.userId);
+    } else {
+      try {
+        const { data: sessRows } = await admin
+          .from('wa_sessions')
+          .select('user_id')
+          .eq('status', 'connected')
+          .limit(30);
+        for (const r of sessRows || []) {
+          if (r?.user_id) targetIds.add(String(r.user_id));
+        }
+      } catch {}
+    }
+
+    const uidList = [...targetIds];
+    const cronStart = Date.now();
+    const results: Array<{ userId: string; status: number; syncedOrdersCount?: number; chats?: number; upToDate?: boolean }> = [];
+    for (let i = 0; i < uidList.length; i += 3) {
+      if (Date.now() - cronStart > 48000) break;
+      const batch = uidList.slice(i, i + 3);
+      const settled = await Promise.all(
+        batch.map(async (uid) => {
+          const r = await runAnalyzeForUser(admin, envCfg, uid, '', false, true);
+          return {
+            userId: uid,
+            status: r.status,
+            syncedOrdersCount: r.payload?.syncedOrdersCount,
+            chats: r.payload?.report?.whatsappChatsScanned,
+            upToDate: r.payload?.upToDate,
+          };
+        }),
+      );
+      results.push(...settled);
+    }
+    return res.status(200).json({ ok: true, mode: 'cron', ranAt: new Date().toISOString(), results });
   }
 
   const authHeader = String(req.headers['authorization'] || '');
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) return res.status(401).json({ ok: false, error: 'unauthorized' });
 
-  const admin = createClient(supabaseUrl, supabaseSecretKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
   const { data: userData, error: userErr } = await admin.auth.getUser(token);
   if (userErr || !userData?.user) {
     return res.status(401).json({ ok: false, error: 'invalid_token' });
   }
   const userId = userData.user.id;
-  const sessionName = `studio_${userId.slice(0, 8)}`;
 
   if (req.method === 'GET') {
     const { data: stateRow } = await admin
@@ -331,6 +419,20 @@ export default async function handler(req: any, res: any) {
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
   const reset = Boolean(body.reset);
+  const out = await runAnalyzeForUser(admin, envCfg, userId, authHeader, reset, false);
+  return res.status(out.status).json(out.payload);
+}
+
+async function runAnalyzeForUser(
+  admin: any,
+  envCfg: ReturnType<typeof getEnvConfig>,
+  userId: string,
+  authHeader: string,
+  reset: boolean,
+  isCron: boolean,
+): Promise<{ status: number; payload: any }> {
+  const { kieApiKey, falKey, wahaGowsUrl, wahaGowsKey } = envCfg;
+  const sessionName = `studio_${userId.slice(0, 8)}`;
 
   const { data: existingState } = await admin
     .from('studio_analytics_state')
@@ -343,10 +445,14 @@ export default async function handler(req: any, res: any) {
     ? null
     : (existingState?.last_report?.waSyncedAt || null);
   const nowIso = new Date().toISOString();
-  // Checkpoint strict : si waSyncedAt (v2) existe, on ne scanne que les nouveautés (avec 5 min de marge) ; sinon rattrapage 72h
-  const waCutoffSec = waSinceAt
+  const tenDaysAgoSec = Math.floor((Date.now() - 10 * 86400 * 1000) / 1000);
+  const prevScannedZero = Number(existingState?.last_report?.whatsappChatsScanned || 0) === 0;
+  const isFirstFalCatchup = existingState?.last_report?.aiEngine !== 'fal-v2' || prevScannedZero;
+  // Checkpoint strict : reprend à waSyncedAt (-5 min). Rattrape jusqu'à 10 jours si la dernière passe n'avait scanné aucun chat.
+  const baseCutoffSec = waSinceAt
     ? Math.max(0, Math.floor(Date.parse(waSinceAt) / 1000) - 300)
     : Math.floor((Date.now() - 72 * 3600 * 1000) / 1000);
+  const waCutoffSec = isFirstFalCatchup ? Math.min(baseCutoffSec, tenDaysAgoSec) : baseCutoffSec;
 
   const fetchLimit = sinceAt ? 500 : 2500;
   let ordersQuery = admin
@@ -465,18 +571,23 @@ export default async function handler(req: any, res: any) {
     }));
 
   if (newOrders.length === 0 && newContacts.length === 0 && newlySyncedWaChats.length === 0 && waChatsForSaleDetection.length === 0 && existingState?.last_report && !reset) {
-    return res.status(200).json({
-      ok: true,
-      upToDate: true,
-      state: existingState,
-      report: existingState.last_report,
-    });
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        upToDate: true,
+        state: existingState,
+        report: existingState.last_report,
+      },
+    };
   }
 
-  // Débiter 0.25 crédit uniquement quand l'analyse traite de vraies nouveautés
-  const debit = await debitUserCredits(authHeader, 0.25, 'Analyse Business & Scan WhatsApp', 'analytics');
-  if (!debit.ok) {
-    return res.status(debit.status || 402).json({ ok: false, error: debit.error || 'Crédits insuffisants.' });
+  // Débiter 0.25 crédit uniquement lors d'un clic manuel (pas lors du cron nocturne)
+  if (!isCron) {
+    const debit = await debitUserCredits(authHeader, 0.25, 'Analyse Business & Scan WhatsApp', 'analytics');
+    if (!debit.ok) {
+      return { status: debit.status || 402, payload: { ok: false, error: debit.error || 'Crédits insuffisants.' } };
+    }
   }
 
   // Déduplication stricte des personnes uniques pour l'analyse du sexe
@@ -548,9 +659,42 @@ export default async function handler(req: any, res: any) {
   let topOccasions: string[] = [];
   let syncedOrdersCount = 0;
   let syncedRevenue = 0;
+  const needsAi = waChatsForSaleDetection.length > 0 || ambiguousForAi.length > 0 || newOrders.length > 0;
+  let aiSucceeded = !needsAi;
 
-  if (kieApiKey && (waChatsForSaleDetection.length > 0 || ambiguousForAi.length > 0 || newOrders.length > 0)) {
+  if ((falKey || kieApiKey) && needsAi) {
     try {
+      // Télécharger jusqu'à 5 captures de paiement WhatsApp ([IMAGE]) pour analyse Vision
+      const receiptAttachments: Array<{ chatId: string; name: string; at: string; dataUrl: string }> = [];
+      if (falKey && wahaGowsKey) {
+        const imgCandidates: Array<{ chatId: string; name: string; at: string; mediaUrl: string }> = [];
+        for (const wc of waChatsForSaleDetection) {
+          for (const m of wc.messages) {
+            if (m.mediaUrl && !m.fromMe) {
+              imgCandidates.push({ chatId: wc.chatId, name: wc.name, at: m.at, mediaUrl: m.mediaUrl });
+            }
+          }
+        }
+        const fetched = await Promise.all(
+          imgCandidates.slice(0, 5).map(async (item) => {
+            const dataUrl = await fetchWahaImageDataUrl(item.mediaUrl, wahaGowsUrl, wahaGowsKey);
+            return dataUrl ? { ...item, dataUrl } : null;
+          }),
+        );
+        for (const f of fetched) {
+          if (f) receiptAttachments.push(f);
+        }
+      }
+
+      const compactChatsForPrompt = waChatsForSaleDetection.map((wc) => ({
+        chatId: wc.chatId,
+        name: wc.name,
+        phone: wc.phone,
+        dayKey: wc.dayKey,
+        dateIso: wc.dateIso,
+        messages: wc.messages.map((m) => ({ fromMe: m.fromMe, at: m.at, body: m.body })),
+      }));
+
       const prompt = [
         'Tu es un analyste business expert pour un studio de chansons personnalisées vendues sur WhatsApp en Afrique francophone (prix standard 1 200 F CFA ou 3 000 F CFA).',
         sinceAt
@@ -560,8 +704,11 @@ export default async function handler(req: any, res: any) {
         `Chiffres déjà enregistrés en base sur la période : ${newOrders.length} ventes, ${deltaRevenue} F CFA, ${newContacts.length} contacts base, ${waChats.length} discussions WhatsApp récentes.`,
         `Précédent bilan : ${existingState?.last_report?.verdict || 'Aucun (bilan initial)'}`,
         '',
-        `1) Discussions WhatsApp récentes sans commande enregistrée (${waChatsForSaleDetection.length}) — détecte celles où le client a clairement payé ou reçu sa chanson livrée :`,
-        JSON.stringify(waChatsForSaleDetection),
+        `1) Discussions WhatsApp récentes sans commande enregistrée (${compactChatsForPrompt.length}) — détecte celles où le client a clairement payé ou reçu sa chanson livrée :`,
+        JSON.stringify(compactChatsForPrompt),
+        receiptAttachments.length > 0
+          ? `\nCaptures d'écran reçues par les clients (${receiptAttachments.length}) jointes dans l'ordre : ${receiptAttachments.map((r, idx) => `#${idx + 1} chatId=${r.chatId} (${r.name}, ${r.at})`).join(' | ')}. Lis les captures Wave / Orange Money / MTN / Moov pour vérifier si le paiement est confirmé et quel montant exact a été payé.`
+          : '',
         '',
         `2) Fiches ambiguës à classer par sexe (${ambiguousForAi.length}) :`,
         JSON.stringify(ambiguousForAi),
@@ -572,30 +719,65 @@ export default async function handler(req: any, res: any) {
         '  "genders": [ { "id": "...", "gender": "femme" | "homme" | "inconnu" } ],',
         '  "topOccasions": ["Occasion 1", "Occasion 2"]',
         '}',
-        'Règle stricte pour "detectedSales" : n\'inclus un chat QUE si les messages prouvent vraiment un paiement reçu ou une livraison de chanson effectuée : par exemple [DOCUMENT] ou [AUDIO/VOCAL] ou [VIDEO] envoyé par Moi (même seul sans texte, ou avec "Vos chansons", "Votre chanson", "Bonne écoute"), lien d\'écoute envoyé, "paiement reçu", "vous serez livré", "à tout à l\'heure pour la chanson", "merci pour la confiance", "j\'ai écouté", "merci beaucoup pour la chanson". Pour [VIDEO] livrée, le tarif par défaut est 3000 F. Mets dans "saleDateIso" la date exacte (`at`) du message où le paiement ou la livraison a eu lieu (pour bien séparer hier, aujourd\'hui et les autres jours). Ne devine pas une vente sur un simple "Bonjour" ou une demande de prix.',
+        'Règle stricte pour "detectedSales" : n\'inclus un chat QUE si les messages ou une capture jointe prouvent vraiment un paiement reçu ou une livraison de chanson effectuée : par exemple capture Wave/Orange Money/MTN confirmée, [DOCUMENT] ou [AUDIO/VOCAL] ou [VIDEO] envoyé par Moi (même seul sans texte, ou avec "Vos chansons", "Votre chanson", "Bonne écoute"), lien d\'écoute envoyé, "paiement reçu", "vous serez livré", "à tout à l\'heure pour la chanson", "merci pour la confiance", "j\'ai écouté", "merci beaucoup pour la chanson". Pour [VIDEO] livrée, le tarif par défaut est 3000 F. Mets dans "saleDateIso" la date exacte (`at`) du message où le paiement ou la livraison a eu lieu (pour bien séparer hier, aujourd\'hui et les autres jours). Ne devine pas une vente sur un simple "Bonjour" ou une demande de prix.',
       ].join('\n');
 
-      const aiRes = await fetch('https://api.kie.ai/openai/v1/responses', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${kieApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'deepseek-v4-1-flash',
-          stream: false,
-          input: prompt,
-          temperature: 0.15,
-          reasoning: { effort: 'none' },
-          text: { format: { type: 'json_object' } },
-        }),
-      });
+      let rawText = '';
+      if (falKey) {
+        const useVision = receiptAttachments.length > 0;
+        const userContent: any = useVision
+          ? [
+              { type: 'text', text: prompt },
+              ...receiptAttachments.map((r) => ({ type: 'image_url', image_url: { url: r.dataUrl } })),
+            ]
+          : prompt;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 28000);
+        const falRes = await fetch('https://fal.run/openrouter/router/openai/v1/chat/completions', {
+          signal: ctrl.signal,
+          method: 'POST',
+          headers: {
+            Authorization: `Key ${falKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: useVision ? 'qwen/qwen2.5-vl-72b-instruct' : 'deepseek/deepseek-chat',
+            response_format: { type: 'json_object' },
+            temperature: 0.15,
+            max_tokens: 2000,
+            messages: [{ role: 'user', content: userContent }],
+          }),
+        });
+        clearTimeout(timer);
+        if (falRes.ok) {
+          const falPayload = await falRes.json();
+          rawText = extractKieText(falPayload);
+        }
+      } else if (kieApiKey) {
+        const aiRes = await fetch('https://api.kie.ai/openai/v1/responses', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${kieApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'deepseek-v4-1-flash',
+            stream: false,
+            input: prompt,
+            temperature: 0.15,
+            reasoning: { effort: 'none' },
+            text: { format: { type: 'json_object' } },
+          }),
+        });
+        if (aiRes.ok) {
+          const aiPayload = await aiRes.json();
+          rawText = extractKieText(aiPayload);
+        }
+      }
 
-      if (aiRes.ok) {
-        const aiPayload = await aiRes.json();
-        const rawText = extractKieText(aiPayload);
-        if (rawText) {
-          const parsed = safeJsonParse(rawText);
+      if (rawText) {
+        aiSucceeded = true;
+        const parsed = safeJsonParse(rawText);
 
           // Enregistrer en base les ventes WhatsApp confirmées détectées par l'IA
           const detectedSales = Array.isArray(parsed.detectedSales) ? parsed.detectedSales : [];
@@ -652,8 +834,7 @@ export default async function handler(req: any, res: any) {
           for (const item of ambiguousForAi) {
             if (!judgedIds.has(item.id)) deltaUnknown += 1;
           }
-          if (Array.isArray(parsed.topOccasions)) topOccasions = parsed.topOccasions.slice(0, 4).map(String);
-        }
+        if (Array.isArray(parsed.topOccasions)) topOccasions = parsed.topOccasions.slice(0, 4).map(String);
       }
     } catch (err) {
       console.error('analyze-business LLM error:', err);
@@ -661,6 +842,16 @@ export default async function handler(req: any, res: any) {
     }
   } else {
     deltaUnknown += ambiguousForAi.length;
+  }
+
+  if (needsAi && !aiSucceeded) {
+    return {
+      status: 502,
+      payload: {
+        ok: false,
+        error: 'L’analyse IA (fal.ai) a échoué temporairement. Le point de reprise a été conservé pour ne perdre aucun jour.',
+      },
+    };
   }
 
   // Recalculer Meilleurs Clients & Fidélité après synchro WhatsApp (uniquement commandes payées/livrées)
@@ -720,10 +911,12 @@ export default async function handler(req: any, res: any) {
   const totalOrdersAnalyzed = baseOrders + totalNewOrders;
   const totalRevenueAnalyzed = baseRev + totalNewRevenue;
 
+  const safeWaSyncedAt = waChats.length > 0 ? nowIso : (waSinceAt || nowIso);
   const report = {
     analyzedAt: nowIso,
-    waSyncedAt: nowIso,
+    waSyncedAt: safeWaSyncedAt,
     waScannerVersion: 2,
+    aiEngine: 'fal-v2',
     sinceAt,
     deltaOrders: totalNewOrders,
     deltaRevenue: totalNewRevenue,
@@ -764,14 +957,17 @@ export default async function handler(req: any, res: any) {
     .single();
 
   if (saveErr) {
-    return res.status(500).json({ ok: false, error: saveErr.message });
+    return { status: 500, payload: { ok: false, error: saveErr.message } };
   }
 
-  return res.status(200).json({
-    ok: true,
-    upToDate: false,
-    syncedOrdersCount,
-    state: savedState,
-    report,
-  });
+  return {
+    status: 200,
+    payload: {
+      ok: true,
+      upToDate: false,
+      syncedOrdersCount,
+      state: savedState,
+      report,
+    },
+  };
 }
