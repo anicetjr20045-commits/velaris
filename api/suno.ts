@@ -3,19 +3,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { debitUserCredits } from './_credits.js';
+import { applyCors, deriveHmacSecret, isTrustedMediaUrl } from './_security.js';
 
 const KIE_BASE_URL = 'https://api.kie.ai/api/v1';
 const CALLBACK_URL = 'https://waha.velarisagent.life/api/suno-callback';
 
 function getKieApiKey(): string {
-  let key = process.env.KIE_API_KEY || process.env.SUNO_API_KEY || process.env.VITE_KIE_API_KEY || '';
+  let key = process.env.KIE_API_KEY || process.env.SUNO_API_KEY || '';
   if (!key) {
     try {
       const envPath = path.resolve(process.cwd(), '.env.local');
       if (fs.existsSync(envPath)) {
         for (const line of fs.readFileSync(envPath, 'utf8').split('\n')) {
           const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-          if (m && ['KIE_API_KEY', 'SUNO_API_KEY', 'VITE_KIE_API_KEY'].includes(m[1].trim())) {
+          if (m && ['KIE_API_KEY', 'SUNO_API_KEY'].includes(m[1].trim())) {
             key = m[2].trim();
             if (key) break;
           }
@@ -25,7 +26,7 @@ function getKieApiKey(): string {
       // ignore
     }
   }
-  return key || '9c8965ca1c39ef43b6835599b42c8951';
+  return key;
 }
 
 function stripEmojis(text: string): string {
@@ -203,22 +204,26 @@ async function resolveSunoEntry(rawInput: string) {
   let uuidMatch = trimmed.match(uuidRegex);
   let resolvedUrl = trimmed;
 
-  // Résolution des liens courts suno.com/s/... via redirection HTTP
+  // Résolution des liens courts suno.com/s/... uniquement (protection SSRF)
   if (!uuidMatch && /^https?:\/\//i.test(trimmed)) {
     try {
-      const res = await fetch(trimmed, {
-        method: 'GET',
-        redirect: 'follow',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        },
-        signal: AbortSignal.timeout(8000),
-      });
-      resolvedUrl = res.url || trimmed;
-      uuidMatch = resolvedUrl.match(uuidRegex);
-      if (!uuidMatch && res.ok) {
-        const html = await res.text();
-        uuidMatch = html.match(uuidRegex);
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol === 'https:' && (host === 'suno.com' || host.endsWith('.suno.com') || host === 'suno.ai' || host.endsWith('.suno.ai'))) {
+        const res = await fetch(trimmed, {
+          method: 'GET',
+          redirect: 'follow',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        resolvedUrl = res.url || trimmed;
+        uuidMatch = resolvedUrl.match(uuidRegex);
+        if (!uuidMatch && res.ok) {
+          const html = await res.text();
+          uuidMatch = html.match(uuidRegex);
+        }
       }
     } catch {
       // Repli silencieux
@@ -276,9 +281,7 @@ async function resolveSunoEntry(rawInput: string) {
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  applyCors(req, res, 'GET, POST, OPTIONS');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -286,6 +289,10 @@ export default async function handler(req: any, res: any) {
 
   const action = String(req.query?.action || req.body?.action || '').trim();
   const apiKey = getKieApiKey();
+  if (!apiKey && action !== 'download' && action !== 'suno-audio') {
+    return res.status(503).json({ error: 'Clé API Kie/Suno non configurée sur le serveur.' });
+  }
+  void deriveHmacSecret;
 
   try {
     // 0. OPTIMISATION DE STYLE PAR IA (0.05 crédit)
@@ -704,12 +711,12 @@ export default async function handler(req: any, res: any) {
       return res.status(200).send(decoded.buffer);
     }
 
-    // 6. TÉLÉCHARGEMENT FORCÉ SANS OUVERTURE D'ONGLET
+    // 6. TÉLÉCHARGEMENT FORCÉ SANS OUVERTURE D'ONGLET (protégé SSRF par liste blanche stricte)
     if (req.method === 'GET' && action === 'download') {
       const targetUrl = String(req.query?.url || '').trim();
       const rawFilename = String(req.query?.filename || 'chanson_djelia.mp3').replace(/[^a-zA-Z0-9._-]/g, '_');
-      if (!/^https?:\/\//i.test(targetUrl)) {
-        return res.status(400).json({ error: 'URL invalide' });
+      if (!isTrustedMediaUrl(targetUrl)) {
+        return res.status(400).json({ error: 'URL de téléchargement non autorisée.' });
       }
 
       const upstream = await fetch(targetUrl, {

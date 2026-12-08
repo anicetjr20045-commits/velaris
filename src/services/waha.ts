@@ -11,17 +11,16 @@
 import { supabase } from './supabase';
 
 const env = (import.meta as any)?.env || {};
-const directKey: string = env.VITE_WAHA_API_KEY || '';
+const directKey: string = '';
 
 export const WAHA_CONFIG = {
   baseUrl: (env.VITE_WAHA_BASE_URL || 'https://waha.velarisagent.life').replace(/\/+$/, ''),
-  mode: (env.VITE_WAHA_MODE || 'proxy') as 'proxy' | 'direct',
+  mode: 'proxy' as 'proxy' | 'direct',
   proxyUrl: '/api/waha-proxy',
   defaultSession: (typeof window !== 'undefined' && localStorage.getItem('waha_session')) || 'Test',
   secondarySession: 'anicet2',
   protectedSessions: ['anicet2'] as readonly string[],
-  // Clé de signature des webhooks : fournie via env si configurée.
-  webhookHmacKey: env.VITE_WAHA_WEBHOOK_HMAC_KEY || '',
+  webhookHmacKey: '',
 };
 
 export const isProtectedSession = (name: string) => WAHA_CONFIG.protectedSessions.includes(name);

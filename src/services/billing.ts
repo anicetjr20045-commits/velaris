@@ -143,10 +143,11 @@ export function refreshBilling(): Promise<void> {
   const userId = state.userId;
   loading = (async () => {
     try {
-      // 1. Lire depuis Supabase Auth user_metadata (toujours disponible et synchrone)
+      // 1. Lire depuis Supabase Auth app_metadata (autoritaire côté serveur, non falsifiable par le client)
       const { data: authData } = await supabase.auth.getUser();
       const currentUser = authData?.user;
-      const meta = (currentUser && currentUser.id === userId) ? (currentUser.user_metadata || {}) : {};
+      const appMeta = (currentUser && currentUser.id === userId) ? (currentUser.app_metadata || {}) : {};
+      const hasAuthBilling = Boolean(appMeta.billing_v2 === true || typeof appMeta.credits === 'number');
 
       // 2. Tenter de lire depuis la table profiles et credit_transactions si disponibles
       let profileData: any = null;
@@ -167,16 +168,16 @@ export function refreshBilling(): Promise<void> {
           rows = txRes.data;
         }
       } catch {
-        // Tables distantes non créées : fallback fluide sur user_metadata
+        // Tables distantes non créées : fallback fluide sur app_metadata
       }
 
       if (state.userId !== userId) return;
 
       const mergedProfile = {
-        credits: profileData?.credits ?? (typeof meta.credits === 'number' ? meta.credits : (Number(meta.credits) || 0)),
-        subscription_status: profileData?.subscription_status || meta.subscription_status || 'INACTIVE',
-        subscription_plan: profileData?.subscription_plan || meta.subscription_plan || 'monthly',
-        subscription_expires_at: profileData?.subscription_expires_at || meta.subscription_expires_at || null,
+        credits: profileData?.credits ?? (hasAuthBilling ? (Number(appMeta.credits) || 0) : 0),
+        subscription_status: profileData?.subscription_status || appMeta.subscription_status || 'INACTIVE',
+        subscription_plan: profileData?.subscription_plan || appMeta.subscription_plan || 'monthly',
+        subscription_expires_at: profileData?.subscription_expires_at || appMeta.subscription_expires_at || null,
       };
 
       const history: CreditTransaction[] = rows.map((t: any) => ({

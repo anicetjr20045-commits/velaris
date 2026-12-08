@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { createClient } from '@supabase/supabase-js';
+import { applyCors } from './_security.js';
 
 const PROTECTED_SESSIONS = new Set(['anicet2']);
 const ALLOWED_SEND_ACTIONS = new Set(['sendText', 'sendVoice', 'sendFile', 'sendVideo', 'sendSeen']);
@@ -128,9 +129,7 @@ async function syncWaSessionRow(
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  applyCors(req, res, 'POST, OPTIONS');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Méthode non autorisée' });

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
+import { applyCors, safeEqual, readAuthoritativeBilling, listAllUsersPaginated } from './_security.js';
 
 function getEnvConfig() {
   let supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
@@ -9,7 +10,8 @@ function getEnvConfig() {
   let wahaApiKey = process.env.WAHA_API_KEY || '';
   let wahaSession = process.env.WAHA_SESSION || 'Test';
 
-  if (!supabaseSecretKey) {
+  let cronSecret = process.env.CRON_SECRET || '';
+  if (!supabaseSecretKey || !cronSecret) {
     try {
       const envPath = path.resolve(process.cwd(), '.env.local');
       if (fs.existsSync(envPath)) {
@@ -21,22 +23,33 @@ function getEnvConfig() {
             const v = m[2].trim();
             if (k === 'SUPABASE_SECRET_KEY' && !supabaseSecretKey) supabaseSecretKey = v;
             if (k === 'WAHA_API_KEY' && !wahaApiKey) wahaApiKey = v;
+            if (k === 'CRON_SECRET' && !cronSecret) cronSecret = v;
           }
         }
       }
     } catch {}
   }
 
-  return { supabaseUrl, supabaseSecretKey, wahaBaseUrl, wahaApiKey, wahaSession };
+  return { supabaseUrl, supabaseSecretKey, wahaBaseUrl, wahaApiKey, wahaSession, cronSecret };
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  applyCors(req, res, 'GET, POST, OPTIONS', 'Content-Type, Authorization, x-cron-secret');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   const config = getEnvConfig();
+  if (!config.cronSecret) {
+    return res.status(503).json({ error: 'CRON_SECRET non configuré.' });
+  }
+  const authHeader = String(req.headers['authorization'] || '');
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const xCron = String(req.headers['x-cron-secret'] || '').trim();
+  const providedSecret = bearer || xCron;
+  if (!safeEqual(providedSecret, config.cronSecret)) {
+    return res.status(401).json({ error: 'Non autorisé.' });
+  }
+
   if (!config.supabaseSecretKey) {
     return res.status(500).json({ error: 'Configuration Supabase incomplète' });
   }
@@ -52,16 +65,15 @@ export default async function handler(req: any, res: any) {
   const expiredProfilesUpdated: string[] = [];
 
   try {
-    // 1. Récupérer les utilisateurs via Supabase Auth Admin
-    const { data: usersData, error: uErr } = await admin.auth.admin.listUsers();
-    if (uErr) throw uErr;
-
-    const allUsers = usersData?.users || [];
+    // 1. Récupérer tous les utilisateurs via Supabase Auth Admin (paginé)
+    const allUsers = await listAllUsersPaginated(admin, 15);
 
     for (const u of allUsers) {
       const meta = u.user_metadata || {};
-      const subStatus = meta.subscription_status;
-      const expIso = meta.subscription_expires_at;
+      const appMeta = u.app_metadata || {};
+      const billing = readAuthoritativeBilling(u);
+      const subStatus = billing.subscription_status;
+      const expIso = billing.subscription_expires_at;
 
       if (subStatus !== 'ACTIVE' || !expIso) continue;
 
@@ -79,14 +91,22 @@ export default async function handler(req: any, res: any) {
 
       // CAS A : Expiré aujourd'hui ou dans le passé
       if (expDate.getTime() <= now.getTime()) {
+        const nowIso = now.toISOString();
+        const updatedAppMeta = {
+          ...appMeta,
+          billing_v2: true,
+          subscription_status: 'EXPIRED',
+          expired_at: nowIso,
+          updated_at: nowIso,
+        };
         const updatedMeta = {
           ...meta,
           subscription_status: 'EXPIRED',
-          expired_at: now.toISOString(),
-          updated_at: now.toISOString(),
+          expired_at: nowIso,
+          updated_at: nowIso,
         };
 
-        await admin.auth.admin.updateUserById(u.id, { user_metadata: updatedMeta }).catch(() => {});
+        await admin.auth.admin.updateUserById(u.id, { app_metadata: updatedAppMeta, user_metadata: updatedMeta }).catch(() => {});
 
         try {
           await admin
@@ -142,8 +162,8 @@ export default async function handler(req: any, res: any) {
           }).catch(() => {});
 
           await admin.auth.admin.updateUserById(u.id, {
-            user_metadata: {
-              ...meta,
+            app_metadata: {
+              ...appMeta,
               last_warning_sent_at: now.toISOString(),
             },
           }).catch(() => {});

@@ -4,6 +4,8 @@
  * pour le Pass Créateur à 4 900 F CFA / mois (30 jours).
  */
 
+import { supabase } from './supabase';
+
 export interface CountryInfo {
   name: string;
   code: string;
@@ -216,12 +218,13 @@ export async function initiateChariowCheckout(options: ChariowCheckoutOptions): 
   try {
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://app.djelia.store';
     const redirectUrl = options.redirectUrl || `${origin}/studio?payment=success&sale_id={sale_id}`;
+    const { data: { session } } = await supabase.auth.getSession();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`;
 
     const res = await fetch('/api/chariow-checkout', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({
         userId: options.userId,
         email: options.email,
@@ -265,7 +268,11 @@ export async function verifyChariowSale(saleId: string): Promise<{
   error?: string;
 }> {
   try {
-    const res = await fetch(`/api/chariow-verify?sale_id=${encodeURIComponent(saleId)}`);
+    const { data: { session } } = await supabase.auth.getSession();
+    const headers: Record<string, string> = {};
+    if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`;
+
+    const res = await fetch(`/api/chariow-verify?sale_id=${encodeURIComponent(saleId)}`, { headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       return { success: false, activated: false, error: data.error || 'Erreur vérification vente' };

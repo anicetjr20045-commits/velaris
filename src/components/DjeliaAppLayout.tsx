@@ -141,21 +141,22 @@ export const DjeliaAppLayout: FC<DjeliaAppLayoutProps> = ({
     }
 
     const email = String(user?.email || '').trim().toLowerCase();
-    const phoneDigits = String(user?.user_metadata?.phone || user?.phone || '').replace(/\D/g, '');
+    const verifiedPhoneDigits = String(user?.phone || '').replace(/\D/g, '');
+    const appMeta = (user?.app_metadata || {}) as Record<string, any>;
     const isAdminBypass =
-      user?.user_metadata?.is_admin === true ||
-      user?.user_metadata?.role === 'admin' ||
+      appMeta.is_admin === true ||
+      appMeta.role === 'admin' ||
       ['wa_22605777308@djelia.store', 'wa_22656240533@djelia.store', 'wa_22658357772@djelia.store'].includes(email) ||
-      ['22605777308', '22656240533', '22658357772'].includes(phoneDigits);
+      (verifiedPhoneDigits.length >= 8 && ['22605777308', '22656240533', '22658357772'].includes(verifiedPhoneDigits));
 
-    if (isAdminBypass || user?.user_metadata?.plan === 'pro') {
+    if (isAdminBypass || appMeta.plan === 'pro') {
       return { isPro: true, daysRemaining, isExpiringSoon: hasActiveDate && daysRemaining <= 5, exactDateLabel };
     }
 
     // Si une date d'expiration est connue, elle fait foi même si subscription_status n'a pas encore basculé
     const activeByDate = subscription.expiresAt
       ? hasActiveDate
-      : subscription.status === 'active' || user?.user_metadata?.subscription_status === 'ACTIVE';
+      : subscription.status === 'active' || appMeta.subscription_status === 'ACTIVE';
 
     return {
       isPro: activeByDate,
@@ -206,12 +207,13 @@ export const DjeliaAppLayout: FC<DjeliaAppLayoutProps> = ({
 
   const isAdminUser = useMemo(() => {
     const email = String(user?.email || '').trim().toLowerCase();
-    const phoneDigits = String(user?.user_metadata?.phone || user?.phone || '').replace(/\D/g, '');
+    const verifiedPhoneDigits = String(user?.phone || '').replace(/\D/g, '');
+    const appMeta = (user?.app_metadata || {}) as Record<string, any>;
     return (
-      user?.user_metadata?.is_admin === true ||
-      user?.user_metadata?.role === 'admin' ||
+      appMeta.is_admin === true ||
+      appMeta.role === 'admin' ||
       ['wa_22605777308@djelia.store', 'wa_22656240533@djelia.store', 'wa_22658357772@djelia.store'].includes(email) ||
-      ['22605777308', '22656240533', '22658357772'].includes(phoneDigits)
+      (verifiedPhoneDigits.length >= 8 && ['22605777308', '22656240533', '22658357772'].includes(verifiedPhoneDigits))
     );
   }, [user]);
 

@@ -8,6 +8,7 @@
  */
 
 import type { BriefPillars, SimulationState } from './simulator-fsm';
+import { supabase } from './supabase';
 
 export interface SemanticTurnExtraction {
   recipientName: string | null;
@@ -26,18 +27,13 @@ export interface SemanticTurnExtraction {
   confidence: number;
 }
 
-const DEFAULT_FAL_KEY = 'fal_sk_c5fd4b6d1bf54a99bf9cd3314374827c:754298e20b2a438e88dfbd5c8794f827';
-
-function getFalKey(): string {
+async function getAuthAccessToken(): Promise<string | null> {
   try {
-    const envKey = (import.meta as any).env?.VITE_FAL_KEY;
-    if (envKey && typeof envKey === 'string' && envKey.trim().length > 0) {
-      return envKey.trim();
-    }
+    const { data: { session } } = await supabase.auth.getSession();
+    return session?.access_token || null;
   } catch {
-    // ignore
+    return null;
   }
-  return DEFAULT_FAL_KEY;
 }
 
 /**
@@ -136,8 +132,8 @@ export async function extractSemanticTurn(
     return deterministicFallbackExtractor('', state.pillars);
   }
 
-  const falKey = getFalKey();
-  if (!falKey) {
+  const accessToken = await getAuthAccessToken();
+  if (!accessToken) {
     return deterministicFallbackExtractor(trimmed, state.pillars);
   }
 
@@ -180,14 +176,14 @@ Format JSON attendu (strictement sans markdown) :
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch('https://fal.run/fal-ai/any-llm', {
+    const res = await fetch('/api/fish-voice?mode=semantic-extract', {
       method: 'POST',
       headers: {
-        Authorization: `Key ${falKey}`,
+        Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'google/gemini-flash-1.5',
+        mode: 'semantic-extract',
         prompt,
         system_prompt: 'Tu es un extracteur sémantique JSON pur. Tu réponds strictement et uniquement par un objet JSON valide, sans balises superflues.',
       }),

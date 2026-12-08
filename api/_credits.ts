@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
+import { readAuthoritativeBilling } from './_security.js';
 
 export function getSupabaseAdmin() {
   let supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
@@ -35,7 +36,7 @@ export interface CreditDebitResult {
 }
 
 /**
- * Débite `amount` crédits côté serveur sur `user_metadata.credits` via le JWT Supabase.
+ * Débite `amount` crédits côté serveur sur `app_metadata.credits` (tamper-proof) via le JWT Supabase.
  * Fournit une fonction `refund()` si l'appel fournisseur échoue ensuite.
  */
 export async function debitUserCredits(
@@ -64,7 +65,12 @@ export async function debitUserCredits(
 
   const user = userData.user;
   const meta = (user.user_metadata || {}) as Record<string, any>;
-  const currentBalance = Math.round((Number(meta.credits) || 0) * 100) / 100;
+  const appMeta = (user.app_metadata || {}) as Record<string, any>;
+  const billing = readAuthoritativeBilling(user);
+  if (billing.is_banned || (user.banned_until && new Date(user.banned_until).getTime() > Date.now())) {
+    return { ok: false, status: 403, error: 'Ce compte a été suspendu.' };
+  }
+  const currentBalance = billing.credits;
 
   if (currentBalance < amount) {
     return {
@@ -75,11 +81,18 @@ export async function debitUserCredits(
   }
 
   const newBalance = Math.max(0, Math.round((currentBalance - amount) * 100) / 100);
+  const nowIso = new Date().toISOString();
   const { error: updErr } = await admin.auth.admin.updateUserById(user.id, {
+    app_metadata: {
+      ...appMeta,
+      billing_v2: true,
+      credits: newBalance,
+      updated_at: nowIso,
+    },
     user_metadata: {
       ...meta,
       credits: newBalance,
-      updated_at: new Date().toISOString(),
+      updated_at: nowIso,
     },
   });
   if (updErr) {
@@ -103,11 +116,15 @@ export async function debitUserCredits(
   const refund = async () => {
     try {
       const { data: latest } = await admin.auth.admin.getUserById(user.id);
-      const latestMeta = (latest?.user?.user_metadata || meta) as Record<string, any>;
-      const cur = Math.round((Number(latestMeta.credits) || 0) * 100) / 100;
+      if (!latest?.user) return;
+      const latestAppMeta = (latest.user.app_metadata || {}) as Record<string, any>;
+      const latestMeta = (latest.user.user_metadata || meta) as Record<string, any>;
+      const cur = readAuthoritativeBilling(latest.user).credits;
       const restored = Math.round((cur + amount) * 100) / 100;
+      const refundIso = new Date().toISOString();
       await admin.auth.admin.updateUserById(user.id, {
-        user_metadata: { ...latestMeta, credits: restored, updated_at: new Date().toISOString() },
+        app_metadata: { ...latestAppMeta, billing_v2: true, credits: restored, updated_at: refundIso },
+        user_metadata: { ...latestMeta, credits: restored, updated_at: refundIso },
       });
     } catch {}
   };

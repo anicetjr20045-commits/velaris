@@ -11,12 +11,11 @@
 
 import type { KieSongGenerationRequest, KieSongResult } from '../types/billing';
 import { refreshBilling } from './billing';
+import { supabase } from './supabase';
 import { sendWahaTextMessage, sendWahaVoiceMessage } from './waha';
 
 export const KIE_CONFIG = {
   publicHost: 'api.kie.ai',
-  baseUrl: 'https://api.kie.ai/api/v1',
-  apiKey: '9c8965ca1c39ef43b6835599b42c8951',
   model: 'V6', // Suno v6 officiel
   callBackUrl: 'https://waha.velarisagent.life/api/suno-callback',
   maxLyrics: 4900,
@@ -98,14 +97,15 @@ export async function generateKieSong(req: KieSongGenerationRequest, options?: {
     createdAt: new Date().toISOString(),
   };
 
-  // Appel direct à l'API Kie.ai (moteur Suno V6 officiel)
+  // Appel sécurisé via le proxy serveur `/api/suno` (clé API côté serveur + débit atomique)
   try {
-    const res = await fetch(`${KIE_CONFIG.baseUrl}/generate`, {
+    const { data: { session } } = await supabase.auth.getSession();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`;
+
+    const res = await fetch('/api/suno?action=generate', {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${KIE_CONFIG.apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({
         prompt: lyrics,
         style,
@@ -113,21 +113,21 @@ export async function generateKieSong(req: KieSongGenerationRequest, options?: {
         customMode: true,
         instrumental: false,
         model: KIE_CONFIG.model,
-        callBackUrl: KIE_CONFIG.callBackUrl,
       }),
     });
 
     const json = await res.json().catch(() => null);
+    const taskIdRaw = json?.taskId || json?.data?.taskId;
 
-    if (!res.ok || !json || json.code !== 200 || !json.data?.taskId) {
-      const errMsg = json?.msg || json?.error || `Code HTTP ${res.status}`;
+    if (!res.ok || !json || !taskIdRaw) {
+      const errMsg = json?.error || json?.msg || `Code HTTP ${res.status}`;
       return {
         success: false,
         error: `Impossible de lancer la production Suno V6 : ${errMsg}`,
       };
     }
 
-    const taskId = String(json.data.taskId);
+    const taskId = String(taskIdRaw);
     const pending: KieSongResult = {
       ...common,
       taskId,
@@ -162,11 +162,11 @@ export async function pollKieSongStatus(taskId: string): Promise<{
   if (taskId.startsWith('demo_')) return { status: 'success', duration: 180 };
 
   try {
-    const res = await fetch(`${KIE_CONFIG.baseUrl}/generate/record-info?taskId=${encodeURIComponent(taskId)}`, {
-      headers: {
-        'Authorization': `Bearer ${KIE_CONFIG.apiKey}`,
-      },
-    });
+    const { data: { session } } = await supabase.auth.getSession();
+    const headers: Record<string, string> = {};
+    if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`;
+
+    const res = await fetch(`/api/suno?action=status&taskId=${encodeURIComponent(taskId)}`, { headers });
 
     const json = await res.json().catch(() => null);
     if (!res.ok || !json || json.code !== 200) {

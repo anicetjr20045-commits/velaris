@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { createClient } from '@supabase/supabase-js';
+import { deriveHmacSecret, isOwnerAdmin, isTrustedMediaUrl } from './_security.js';
 
 function getConfig() {
   let supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
   let supabaseSecretKey = process.env.SUPABASE_SECRET_KEY || '';
-  let hmacSecret = process.env.AUTH_HMAC_SECRET || 'djelia-stream-shield-2026';
 
   if (!supabaseSecretKey) {
     try {
@@ -24,6 +24,7 @@ function getConfig() {
       // ignore
     }
   }
+  const hmacSecret = deriveHmacSecret('audio-stream', supabaseSecretKey);
   return { supabaseUrl, supabaseSecretKey, hmacSecret };
 }
 
@@ -60,15 +61,7 @@ function cleanTrackUrl(url: string | null | undefined): string {
 function canUserManageRow(row: any, user: any): boolean {
   if (!row || !user) return false;
   if (row.user_id === user.id) return true;
-  if (row.user_id === null) {
-    const userStudio = String(user.user_metadata?.studio_name || '').trim().toLowerCase();
-    const rowStudio = String(row.studio_name || '').trim().toLowerCase();
-    const isOwnerAccount =
-      user.id === '5756a961-04ce-467d-be49-311ccff6bad9' ||
-      String(user.email || '').includes('05777308');
-    if (isOwnerAccount) return true;
-    if (userStudio && rowStudio && userStudio === rowStudio) return true;
-  }
+  if (isOwnerAdmin(user)) return true;
   return false;
 }
 
@@ -92,7 +85,7 @@ export default async function handler(req: any, res: any) {
     return res.status(200).end();
   }
 
-  if (!supabaseSecretKey) {
+  if (!supabaseSecretKey || !hmacSecret) {
     return res.status(500).json({ error: 'Configuration serveur incomplète' });
   }
 
@@ -304,6 +297,10 @@ export default async function handler(req: any, res: any) {
     const resolvedUrl = targetUrl.startsWith('/')
       ? `https://app.djelia.store${targetUrl}`
       : targetUrl;
+
+    if (!isTrustedMediaUrl(resolvedUrl) && !resolvedUrl.startsWith('https://app.djelia.store/api/suno?')) {
+      return res.status(400).json({ error: 'Source audio non autorisée' });
+    }
 
     const upstream = await fetch(resolvedUrl, { signal: AbortSignal.timeout(30000) });
     if (!upstream.ok) {

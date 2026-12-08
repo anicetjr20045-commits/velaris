@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { createClient } from '@supabase/supabase-js';
 import { resolveChariowProduct } from './_chariow-catalog.js';
+import { readAuthoritativeBilling, findUserByEmailPaginated } from './_security.js';
 
 function getEnvConfig() {
   let supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
@@ -85,7 +86,11 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  if (config.webhookSecret && !isAuthenticated) {
+  if (!config.webhookSecret) {
+    console.error('[Chariow Webhook] CHARIOW_WEBHOOK_SECRET manquant côté serveur.');
+    return res.status(500).json({ error: 'Configuration webhook incomplète' });
+  }
+  if (!isAuthenticated) {
     console.warn('[Chariow Webhook] Authentification refusée.');
     return res.status(401).json({ error: 'Signature ou jeton invalide' });
   }
@@ -177,13 +182,8 @@ export default async function handler(req: any, res: any) {
     // 1. Résolution de l'utilisateur (par ID ou par email)
     let targetUserId = metadataUserId;
     if (!targetUserId && customerEmail) {
-      try {
-        const { data: usersData } = await admin.auth.admin.listUsers();
-        const found = usersData?.users?.find((u: any) => u.email?.toLowerCase() === customerEmail.toLowerCase());
-        if (found) {
-          targetUserId = found.id;
-        }
-      } catch {}
+      const found = await findUserByEmailPaginated(admin, customerEmail);
+      if (found) targetUserId = found.id;
     }
 
     if (!targetUserId) {
@@ -212,35 +212,48 @@ export default async function handler(req: any, res: any) {
       sale.amount?.value || sale.amount || metadata.amount_cfa,
     );
 
-    let currentExpires = 0;
-    let currentCredits = 0;
-    let currentMeta: Record<string, any> = {};
+    const { data: userResp, error: uErr } = await admin.auth.admin.getUserById(targetUserId);
+    if (uErr || !userResp?.user) {
+      return res.status(200).json({ received: true, applied: false, reason: 'Utilisateur introuvable' });
+    }
+    const currentMeta = (userResp.user.user_metadata || {}) as Record<string, any>;
+    const currentAppMeta = (userResp.user.app_metadata || {}) as Record<string, any>;
+    const billing = readAuthoritativeBilling(userResp.user);
 
-    try {
-      const { data: userResp } = await admin.auth.admin.getUserById(targetUserId);
-      if (userResp?.user) {
-        currentMeta = userResp.user.user_metadata || {};
-        if (currentMeta.subscription_expires_at) {
-          currentExpires = new Date(currentMeta.subscription_expires_at).getTime();
-        }
-        currentCredits = Math.round((Number(currentMeta.credits) || 0) * 100) / 100;
-      }
-    } catch {}
-
-    if (currentMeta.last_payment_ref === transactionRef) {
+    if (billing.applied_payment_refs.includes(transactionRef)) {
       return res.status(200).json({ received: true, applied: false, reason: 'Déjà traité' });
     }
 
+    const currentExpires = billing.subscription_expires_at ? new Date(billing.subscription_expires_at).getTime() : 0;
     const baseTime = currentExpires > Date.now() ? currentExpires : Date.now();
     const newExpiresAt =
       catalogItem.kind === 'subscription'
         ? new Date(baseTime + catalogItem.durationDays * 24 * 3600 * 1000).toISOString()
-        : currentMeta.subscription_expires_at;
+        : billing.subscription_expires_at;
     const CREDITS_TO_ADD = catalogItem.credits;
-    const newCredits = Math.round((currentCredits + CREDITS_TO_ADD) * 100) / 100;
+    const newCredits = Math.round((billing.credits + CREDITS_TO_ADD) * 100) / 100;
+    const nowIso = new Date().toISOString();
+    const nextRefs = [...billing.applied_payment_refs, transactionRef].slice(-100);
+    const subStartedAt = billing.subscription_started_at || nowIso;
 
-    // 4. Mise à jour atomique du profil via user_metadata (garanti)
+    // 4. Mise à jour autoritaire dans app_metadata (+ miroir user_metadata)
     await admin.auth.admin.updateUserById(targetUserId, {
+      app_metadata: {
+        ...currentAppMeta,
+        billing_v2: true,
+        ...(catalogItem.kind === 'subscription'
+          ? {
+              subscription_status: 'ACTIVE',
+              subscription_plan: 'monthly',
+              subscription_expires_at: newExpiresAt,
+              subscription_started_at: subStartedAt,
+            }
+          : {}),
+        credits: newCredits,
+        last_payment_ref: transactionRef,
+        applied_payment_refs: nextRefs,
+        updated_at: nowIso,
+      },
       user_metadata: {
         ...currentMeta,
         ...(catalogItem.kind === 'subscription'
@@ -248,12 +261,12 @@ export default async function handler(req: any, res: any) {
               subscription_status: 'ACTIVE',
               subscription_plan: 'monthly',
               subscription_expires_at: newExpiresAt,
-              subscription_started_at: currentMeta.subscription_started_at || new Date().toISOString(),
+              subscription_started_at: subStartedAt,
             }
           : {}),
         credits: newCredits,
         last_payment_ref: transactionRef,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       },
     });
 

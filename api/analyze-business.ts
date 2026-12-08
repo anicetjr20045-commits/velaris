@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import { debitUserCredits } from './_credits.js';
+import { applyCors, safeEqual } from './_security.js';
 
 export const config = { maxDuration: 60 };
 
@@ -334,9 +335,7 @@ async function fetchLiveWhatsAppChats(
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-cron-secret');
+  applyCors(req, res, 'GET, POST, OPTIONS', 'Content-Type, Authorization, x-cron-secret');
 
   if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'GET' && req.method !== 'POST') {
@@ -354,7 +353,8 @@ export default async function handler(req: any, res: any) {
   });
 
   const cronHeader = String(req.headers['x-cron-secret'] || '').trim();
-  const isCronReq = req.method === 'POST' && Boolean(wahaGowsKey && cronHeader && cronHeader === wahaGowsKey);
+  const expectedCron = process.env.CRON_SECRET || wahaGowsKey;
+  const isCronReq = req.method === 'POST' && Boolean(expectedCron && cronHeader && safeEqual(cronHeader, expectedCron));
 
   if (isCronReq) {
     const bodyCron = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});

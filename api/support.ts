@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
+import { applyCors, isOwnerAdmin } from './_security.js';
 
 function getEnvConfig() {
   let supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
@@ -20,26 +21,6 @@ function getEnvConfig() {
     } catch {}
   }
   return { supabaseUrl, supabaseSecretKey };
-}
-
-const OWNER_PHONES = new Set(['22605777308', '22656240533', '22658357772']);
-const OWNER_EMAILS = new Set([
-  'wa_22605777308@djelia.store',
-  'wa_22656240533@djelia.store',
-  'wa_22658357772@djelia.store',
-]);
-
-function isOwnerAdmin(user: any): boolean {
-  if (!user) return false;
-  if (user.user_metadata?.is_admin === true || user.user_metadata?.role === 'admin') return true;
-  const email = String(user.email || '').trim().toLowerCase();
-  const phoneDigits = String(user.user_metadata?.phone || user.phone || '').replace(/\D/g, '');
-  if (OWNER_EMAILS.has(email) || OWNER_PHONES.has(phoneDigits)) return true;
-  const extraAdmins = (process.env.ADMIN_EMAILS || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  return Boolean(email && extraAdmins.includes(email));
 }
 
 export interface SupportAttachment {
@@ -127,9 +108,7 @@ function sanitizeAttachments(raw: unknown): SupportAttachment[] {
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  applyCors(req, res, 'GET, POST, OPTIONS');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 

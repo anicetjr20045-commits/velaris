@@ -865,11 +865,14 @@ export const AffiliationView: FC = () => {
     setSiteSavedNotice(null);
 
     try {
-      // 0. Publication directe et infaillible sur le serveur VPS (orders.db / affiliate_configs)
+      // 0. Publication directe et authentifiée sur le serveur VPS (orders.db / affiliate_configs)
       try {
+        const { data: { session } } = await supabase.auth.getSession();
+        const cfgHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (session?.access_token) cfgHeaders['Authorization'] = `Bearer ${session.access_token}`;
         await fetch('https://waha.velarisagent.life/api/stt/pay/affiliate/config', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: cfgHeaders,
           body: JSON.stringify({ slug: cleanSlug, config: fullConfig }),
         });
       } catch {

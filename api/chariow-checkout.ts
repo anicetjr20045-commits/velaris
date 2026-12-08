@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createClient } from '@supabase/supabase-js';
 import { CHARIOW_CATALOG } from './_chariow-catalog.js';
+import { applyCors, isAllowedRedirectUrl } from './_security.js';
 
 function getEnvConfig() {
+  let supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
+  let supabaseSecretKey = process.env.SUPABASE_SECRET_KEY || '';
   let apiKey = process.env.CHARIOW_API_KEY || '';
   let productId = process.env.CHARIOW_PRODUCT_ID || 'prd_bh3vpcup';
 
-  if (!apiKey) {
+  if (!apiKey || !supabaseSecretKey) {
     try {
       const envPath = path.resolve(process.cwd(), '.env.local');
       if (fs.existsSync(envPath)) {
@@ -16,6 +20,7 @@ function getEnvConfig() {
           if (m) {
             const k = m[1].trim();
             const v = m[2].trim();
+            if (k === 'SUPABASE_SECRET_KEY' && !supabaseSecretKey) supabaseSecretKey = v;
             if (k === 'CHARIOW_API_KEY' && !apiKey) apiKey = v;
             if (k === 'CHARIOW_PRODUCT_ID' && !productId) productId = v;
           }
@@ -24,7 +29,7 @@ function getEnvConfig() {
     } catch {}
   }
 
-  return { apiKey, productId };
+  return { supabaseUrl, supabaseSecretKey, apiKey, productId };
 }
 
 function parsePhoneAndCountry(rawPhone: string, hintCountry?: string): { number: string; countryCode: string } {
@@ -49,26 +54,38 @@ function parsePhoneAndCountry(rawPhone: string, hintCountry?: string): { number:
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  applyCors(req, res, 'POST, OPTIONS');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Méthode non autorisée' });
 
   const config = getEnvConfig();
-  if (!config.apiKey) {
-    return res.status(503).json({ error: 'Passerelle Chariow non configurée.' });
+  if (!config.apiKey || !config.supabaseSecretKey) {
+    return res.status(503).json({ error: 'Passerelle Chariow ou configuration serveur incomplète.' });
+  }
+
+  const authHeader = String(req.headers['authorization'] || '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    return res.status(401).json({ error: 'Connexion requise pour initier un paiement.' });
+  }
+
+  const admin = createClient(config.supabaseUrl, config.supabaseSecretKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  const { data: userData, error: authErr } = await admin.auth.getUser(token);
+  if (authErr || !userData?.user) {
+    return res.status(401).json({ error: 'Session invalide ou expirée.' });
   }
 
   const body = req.body || {};
   const requestedProductId = String(body.productId || '').trim();
   const catalogItem = CHARIOW_CATALOG[requestedProductId] || CHARIOW_CATALOG[config.productId] || CHARIOW_CATALOG.prd_bh3vpcup;
-  const userId = String(body.userId || '').trim();
-  const email = String(body.email || '').trim().toLowerCase();
+  const userId = userData.user.id;
+  const email = String(body.email || userData.user.email || '').trim().toLowerCase();
   const rawPhone = String(body.phone || '');
   const fullName = String(body.fullName || '').trim() || 'Créateur Djelia';
-  const redirectUrl = String(body.redirectUrl || '').trim() || 'https://app.djelia.store/studio?payment=success&sale_id={sale_id}';
+  const redirectUrl = isAllowedRedirectUrl(String(body.redirectUrl || '').trim());
 
   if (!email || !email.includes('@')) {
     return res.status(400).json({ error: 'Adresse email valide requise pour initier le paiement.' });

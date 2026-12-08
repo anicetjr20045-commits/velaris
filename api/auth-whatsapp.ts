@@ -2,14 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
+import { applyCors, deriveHmacSecret, safeEqual } from './_security.js';
 
 function getEnvConfig() {
   let supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
   let supabaseSecretKey = process.env.SUPABASE_SECRET_KEY || '';
-  let wahaBaseUrl = (process.env.WAHA_BASE_URL || process.env.VITE_WAHA_BASE_URL || 'https://waha.velarisagent.life').replace(/\/+$/, '');
-  let wahaApiKey = process.env.WAHA_API_KEY || process.env.VITE_WAHA_API_KEY || '';
+  let wahaBaseUrl = (process.env.WAHA_BASE_URL || 'https://waha.velarisagent.life').replace(/\/+$/, '');
+  let wahaApiKey = process.env.WAHA_API_KEY || '';
   let wahaSession = process.env.WAHA_SESSION || 'Test';
-  let hmacSecret = process.env.AUTH_HMAC_SECRET || process.env.WAHA_WEBHOOK_HMAC_KEY || 'auth-djelia-secret-salt-2026';
 
   if (!supabaseSecretKey || !wahaApiKey) {
     try {
@@ -23,13 +23,13 @@ function getEnvConfig() {
             const v = m[2].trim();
             if (k === 'SUPABASE_SECRET_KEY' && !supabaseSecretKey) supabaseSecretKey = v;
             if (k === 'WAHA_API_KEY' && !wahaApiKey) wahaApiKey = v;
-            if (k === 'WAHA_WEBHOOK_HMAC_KEY' && hmacSecret === 'auth-djelia-secret-salt-2026') hmacSecret = v;
           }
         }
       }
     } catch {}
   }
 
+  const hmacSecret = deriveHmacSecret('whatsapp-otp', supabaseSecretKey);
   return { supabaseUrl, supabaseSecretKey, wahaBaseUrl, wahaApiKey, wahaSession, hmacSecret };
 }
 
@@ -125,7 +125,7 @@ function verifyChallenge(challengeToken: string, hmacSecret: string): { valid: b
   }
   const [b64, sig] = parts;
   const expectedSig = crypto.createHmac('sha256', hmacSecret).update(b64).digest('base64url');
-  if (sig !== expectedSig) {
+  if (!safeEqual(sig, expectedSig)) {
     return { valid: false, error: 'Signature de sécurité invalide.' };
   }
 
@@ -144,10 +144,7 @@ function verifyChallenge(challengeToken: string, hmacSecret: string): { valid: b
 }
 
 export default async function handler(req: any, res: any) {
-  // En-têtes CORS stricts
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  applyCors(req, res, 'GET, POST, OPTIONS');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -165,6 +162,9 @@ export default async function handler(req: any, res: any) {
   ).split(',')[0].trim();
 
   const config = getEnvConfig();
+  if (!config.hmacSecret || !config.supabaseSecretKey) {
+    return res.status(503).json({ error: 'Configuration de sécurité serveur incomplète.' });
+  }
   const body = req.body || {};
   const action = body.action;
 

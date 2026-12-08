@@ -1,4 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
+import { getSupabaseAdmin } from './_credits.js';
 
 export const config = { maxDuration: 30 };
 
@@ -215,18 +215,15 @@ export default async function handler(req: any, res: any) {
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) return res.status(401).json({ error: 'Authentification requise' });
 
-  const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
-  const supabaseAnonKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '';
-  const falKey = process.env.FAL_KEY || process.env.VITE_FAL_KEY || '';
+  const admin = getSupabaseAdmin();
+  const falKey = process.env.FAL_KEY || '';
 
+  if (!admin) return res.status(500).json({ error: 'Configuration serveur Supabase incomplète' });
   if (!falKey) return res.status(500).json({ error: 'FAL_KEY non configurée sur le serveur' });
 
   try {
-    if (supabaseAnonKey) {
-      const sb = createClient(supabaseUrl, supabaseAnonKey);
-      const { data: userData, error: userErr } = await sb.auth.getUser(token);
-      if (userErr || !userData?.user) return res.status(401).json({ error: 'Session invalide' });
-    }
+    const { data: userData, error: userErr } = await admin.auth.getUser(token);
+    if (userErr || !userData?.user) return res.status(401).json({ error: 'Session invalide' });
 
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
     const message = String(body.message || '').trim().slice(0, 1200);

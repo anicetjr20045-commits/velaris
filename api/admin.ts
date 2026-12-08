@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import { resolveChariowProduct } from './_chariow-catalog.js';
+import { applyCors, isOwnerAdmin, readAuthoritativeBilling, listAllUsersPaginated } from './_security.js';
 
 function getEnvConfig() {
   let supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://zoamdwupbhegcmancaeu.supabase.co';
@@ -33,32 +34,8 @@ function getEnvConfig() {
   return { supabaseUrl, supabaseSecretKey, wahaChromeUrl, wahaChromeKey, wahaGowsUrl, wahaGowsKey, chariowApiKey };
 }
 
-const OWNER_PHONES = new Set(['22605777308', '22656240533', '22658357772']);
-const OWNER_EMAILS = new Set([
-  'wa_22605777308@djelia.store',
-  'wa_22656240533@djelia.store',
-  'wa_22658357772@djelia.store',
-]);
-
-function isOwnerAdmin(user: any): boolean {
-  if (!user) return false;
-  if (user.user_metadata?.is_admin === true || user.user_metadata?.role === 'admin') return true;
-  const email = String(user.email || '').trim().toLowerCase();
-  const phoneDigits = String(user.user_metadata?.phone || user.phone || '').replace(/\D/g, '');
-  if (OWNER_EMAILS.has(email) || OWNER_PHONES.has(phoneDigits)) {
-    return true;
-  }
-  const extraAdmins = (process.env.ADMIN_EMAILS || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  return Boolean(email && extraAdmins.includes(email));
-}
-
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  applyCors(req, res, 'GET, POST, OPTIONS');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
@@ -100,13 +77,21 @@ export default async function handler(req: any, res: any) {
         return res.status(404).json({ error: 'Utilisateur introuvable.' });
       }
       const meta = (targetRes.user.user_metadata || {}) as Record<string, any>;
-      const prev = Number(meta.credits ?? 0);
+      const appMeta = (targetRes.user.app_metadata || {}) as Record<string, any>;
+      const prev = readAuthoritativeBilling(targetRes.user).credits;
       const next = Math.max(0, Math.round((prev + delta) * 100) / 100);
+      const nowIso = new Date().toISOString();
       await admin.auth.admin.updateUserById(targetUserId, {
+        app_metadata: {
+          ...appMeta,
+          billing_v2: true,
+          credits: next,
+          updated_at: nowIso,
+        },
         user_metadata: {
           ...meta,
           credits: next,
-          updated_at: new Date().toISOString(),
+          updated_at: nowIso,
         },
       });
       try {
@@ -132,17 +117,30 @@ export default async function handler(req: any, res: any) {
         return res.status(404).json({ error: 'Utilisateur introuvable.' });
       }
       const meta = (targetRes.user.user_metadata || {}) as Record<string, any>;
-      const currentExp = meta.subscription_expires_at ? new Date(meta.subscription_expires_at).getTime() : 0;
+      const appMeta = (targetRes.user.app_metadata || {}) as Record<string, any>;
+      const billing = readAuthoritativeBilling(targetRes.user);
+      const currentExp = billing.subscription_expires_at ? new Date(billing.subscription_expires_at).getTime() : 0;
       const base = currentExp > Date.now() ? currentExp : Date.now();
       const newExpiresAt = new Date(base + days * 24 * 3600 * 1000).toISOString();
+      const nowIso = new Date().toISOString();
+      const startedAt = billing.subscription_started_at || nowIso;
       await admin.auth.admin.updateUserById(targetUserId, {
+        app_metadata: {
+          ...appMeta,
+          billing_v2: true,
+          subscription_status: 'ACTIVE',
+          subscription_plan: 'monthly',
+          subscription_expires_at: newExpiresAt,
+          subscription_started_at: startedAt,
+          updated_at: nowIso,
+        },
         user_metadata: {
           ...meta,
           subscription_status: 'ACTIVE',
           subscription_plan: 'monthly',
           subscription_expires_at: newExpiresAt,
-          subscription_started_at: meta.subscription_started_at || new Date().toISOString(),
-          updated_at: new Date().toISOString(),
+          subscription_started_at: startedAt,
+          updated_at: nowIso,
         },
       });
       try {
@@ -150,7 +148,7 @@ export default async function handler(req: any, res: any) {
           user_id: targetUserId,
           amount_cfa: 0,
           credits_added: 0,
-          balance_after: Number(meta.credits ?? 0),
+          balance_after: billing.credits,
           payment_provider: 'ADMIN',
           status: 'SUCCESS',
           kind: 'subscription_grant',
@@ -168,12 +166,21 @@ export default async function handler(req: any, res: any) {
         return res.status(404).json({ error: 'Utilisateur introuvable.' });
       }
       const meta = (targetRes.user.user_metadata || {}) as Record<string, any>;
+      const appMeta = (targetRes.user.app_metadata || {}) as Record<string, any>;
+      const billing = readAuthoritativeBilling(targetRes.user);
+      const nowIso = new Date().toISOString();
       await admin.auth.admin.updateUserById(targetUserId, {
         ban_duration: banned ? '876000h' : 'none',
+        app_metadata: {
+          ...appMeta,
+          billing_v2: true,
+          is_banned: banned,
+          updated_at: nowIso,
+        },
         user_metadata: {
           ...meta,
           is_banned: banned,
-          updated_at: new Date().toISOString(),
+          updated_at: nowIso,
         },
       });
       try {
@@ -181,7 +188,7 @@ export default async function handler(req: any, res: any) {
           user_id: targetUserId,
           amount_cfa: 0,
           credits_added: 0,
-          balance_after: Number(meta.credits ?? 0),
+          balance_after: billing.credits,
           payment_provider: 'ADMIN',
           status: 'SUCCESS',
           kind: banned ? 'ban' : 'unban',
@@ -268,8 +275,8 @@ export default async function handler(req: any, res: any) {
 
   try {
     const gowsStart = Date.now();
-    const [usersRes, txRes, payoutsRes, studiosRes, gowsSessRes, chromeSessRes] = await Promise.all([
-      admin.auth.admin.listUsers({ page: 1, perPage: 500 }),
+    const [users, txRes, payoutsRes, studiosRes, gowsSessRes, chromeSessRes] = await Promise.all([
+      listAllUsersPaginated(admin, 10),
       admin
         .from('credit_transactions')
         .select('*')
@@ -303,7 +310,6 @@ export default async function handler(req: any, res: any) {
         .catch(() => ({ ok: false, data: [] })),
     ]);
 
-    const users = usersRes.data?.users || [];
     const transactions = (txRes.data || []) as any[];
     const payouts = (payoutsRes.data || []) as any[];
     const studios = (studiosRes || []) as any[];
@@ -391,23 +397,24 @@ export default async function handler(req: any, res: any) {
 
     const members = users.map((u: any) => {
       const meta = (u.user_metadata || {}) as Record<string, any>;
-      const expMs = meta.subscription_expires_at ? new Date(meta.subscription_expires_at).getTime() : 0;
-      const hasActiveDate = Boolean(meta.subscription_expires_at) && expMs > now;
-      const isSubActive = meta.subscription_expires_at
+      const billing = readAuthoritativeBilling(u);
+      const expMs = billing.subscription_expires_at ? new Date(billing.subscription_expires_at).getTime() : 0;
+      const hasActiveDate = Boolean(billing.subscription_expires_at) && expMs > now;
+      const isSubActive = billing.subscription_expires_at
         ? hasActiveDate
-        : meta.subscription_status === 'ACTIVE' || meta.plan === 'pro';
+        : billing.subscription_status === 'ACTIVE' || billing.plan === 'pro';
       const daysLeft = hasActiveDate ? Math.ceil((expMs - now) / dayMs) : 0;
-      const isBanned = Boolean(meta.is_banned || (u.banned_until && new Date(u.banned_until).getTime() > now));
+      const isBanned = Boolean(billing.is_banned || (u.banned_until && new Date(u.banned_until).getTime() > now));
 
       if (isBanned) bannedCount += 1;
       if (isSubActive) {
         subsActive += 1;
         if (hasActiveDate && daysLeft <= 5) subsExpiringSoon += 1;
-      } else if (meta.subscription_expires_at || meta.subscription_status === 'EXPIRED') {
+      } else if (billing.subscription_expires_at || billing.subscription_status === 'EXPIRED') {
         subsExpired += 1;
       }
 
-      const cr = Number(meta.credits ?? 0);
+      const cr = billing.credits;
       creditsOutstanding += cr;
       if (u.created_at && now - new Date(u.created_at).getTime() <= 7 * dayMs) {
         newUsers7d += 1;
@@ -419,12 +426,12 @@ export default async function handler(req: any, res: any) {
         id: u.id,
         studioName: String(meta.studio_name || meta.full_name || u.email?.split('@')[0] || 'Créateur'),
         email: u.email || '',
-        phone: String(meta.phone || ''),
+        phone: String(meta.phone || u.phone || ''),
         slug: String(meta.studio_slug || ''),
         credits: Math.round(cr * 100) / 100,
-        subStatus: isSubActive ? 'active' : meta.subscription_expires_at ? 'expired' : 'free',
+        subStatus: isSubActive ? 'active' : billing.subscription_expires_at ? 'expired' : 'free',
         isBanned,
-        expiresAt: meta.subscription_expires_at || null,
+        expiresAt: billing.subscription_expires_at || null,
         daysLeft,
         spentCfa: stats.spentCfa,
         creditsBought: Math.round(stats.creditsBought * 100) / 100,
